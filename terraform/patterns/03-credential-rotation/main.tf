@@ -48,6 +48,24 @@ resource "temporalcloud_apikey" "slot_a" {
   owner_id     = temporalcloud_service_account.workload.id
   expiry_time  = var.slot_a_expiry
   disabled     = false
+
+  lifecycle {
+    # Checked at plan time against plantimestamp(): variable validation cannot
+    # see the clock. A slot whose expiry has passed fails here, which is the
+    # prompt to rotate rather than an error to work around.
+    precondition {
+      condition     = timecmp(var.slot_a_expiry, plantimestamp()) > 0
+      error_message = "slot_a_expiry (${var.slot_a_expiry}) is not in the future."
+    }
+    precondition {
+      condition     = timecmp(var.slot_a_expiry, timeadd(plantimestamp(), "${var.max_key_lifetime_days * 24}h")) <= 0
+      error_message = "slot_a_expiry (${var.slot_a_expiry}) is more than ${var.max_key_lifetime_days} days away."
+    }
+    precondition {
+      condition     = timecmp(var.slot_a_expiry, var.slot_b_expiry) != 0
+      error_message = "slot_a_expiry and slot_b_expiry are the same instant, so both keys expire together and the rotation has no overlap."
+    }
+  }
 }
 
 resource "temporalcloud_apikey" "slot_b" {
@@ -59,6 +77,24 @@ resource "temporalcloud_apikey" "slot_b" {
   owner_id     = temporalcloud_service_account.workload.id
   expiry_time  = var.slot_b_expiry
   disabled     = false
+
+  lifecycle {
+    # Checked at plan time against plantimestamp(): variable validation cannot
+    # see the clock. A slot whose expiry has passed fails here, which is the
+    # prompt to rotate rather than an error to work around.
+    precondition {
+      condition     = timecmp(var.slot_b_expiry, plantimestamp()) > 0
+      error_message = "slot_b_expiry (${var.slot_b_expiry}) is not in the future."
+    }
+    precondition {
+      condition     = timecmp(var.slot_b_expiry, timeadd(plantimestamp(), "${var.max_key_lifetime_days * 24}h")) <= 0
+      error_message = "slot_b_expiry (${var.slot_b_expiry}) is more than ${var.max_key_lifetime_days} days away."
+    }
+    precondition {
+      condition     = timecmp(var.slot_a_expiry, var.slot_b_expiry) != 0
+      error_message = "slot_a_expiry and slot_b_expiry are the same instant, so both keys expire together and the rotation has no overlap."
+    }
+  }
 }
 
 # What Workers should be using right now. Wire this into your secret manager;

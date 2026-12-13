@@ -123,7 +123,50 @@ resource "aws_s3_bucket_lifecycle_configuration" "history" {
     noncurrent_version_expiration {
       noncurrent_days = 30
     }
+
+    # Parts of an upload that never completed are invisible to ListObjects and
+    # billed forever. Temporal's role can start multipart uploads.
+    abort_incomplete_multipart_upload {
+      days_after_initiation = var.abort_incomplete_multipart_days
+    }
   }
+}
+
+# Refuse plaintext access to the audit record. A Deny on
+# aws:SecureTransport=false is the standard CIS S3 control; it is not a
+# "public" policy, so block_public_policy above does not reject it.
+#
+# This is the bucket's ONLY policy resource. aws_s3_bucket_policy replaces the
+# whole policy: add statements to this document, never a second resource.
+data "aws_iam_policy_document" "bucket" {
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.history.arn,
+      "${aws_s3_bucket.history.arn}/*",
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "history" {
+  bucket = aws_s3_bucket.history.id
+  policy = data.aws_iam_policy_document.bucket.json
+
+  # PutBucketPolicy races the public-access block on a new bucket.
+  depends_on = [aws_s3_bucket_public_access_block.history]
 }
 
 # The role Temporal Cloud assumes. Trust principals are inputs — see the header.
@@ -139,6 +182,8 @@ data "aws_iam_policy_document" "trust" {
 
     # Confused-deputy protection. Without an ExternalId, anyone who learns your
     # role ARN and can get Temporal to assume roles could target your bucket.
+    # external_id is required; null is only possible with an explicit
+    # acknowledge_no_external_id (precondition on the role below).
     dynamic "condition" {
       for_each = var.external_id == null ? [] : [1]
       content {
@@ -188,6 +233,13 @@ resource "aws_iam_role" "export" {
   description        = "Assumed by Temporal Cloud to write Workflow history to S3. Managed by Terraform."
   assume_role_policy = data.aws_iam_policy_document.trust.json
   tags               = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = var.external_id != null || var.acknowledge_no_external_id
+      error_message = "external_id is null. Pass the ExternalId from Temporal's CloudFormation template, or set acknowledge_no_external_id = true to accept a trust policy without confused-deputy protection."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "export" {

@@ -69,7 +69,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | **Fixed** — committed for every root; CI inits with `-lockfile=readonly` |
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
-| [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
+| [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | **Fixed** — required input; opting out needs `acknowledge_no_external_id`; principals validated |
 | [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
 | [P10](#p10) | **Medium** | CI | shellcheck and govulncheck could not fail the build; `tools/k6protoset` never scanned | **Fixed** |
 | [P11](#p11) | **Medium** | images, CI | No Dockerfile was linted, built or scanned in CI; all six images carried fixable HIGH/CRITICAL CVEs | **Fixed** — hadolint + Trivy gate per image; numeric non-root `USER` |
@@ -79,7 +79,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D13](#d13) | **Medium** | `demo/lab` | Lab controller: `/downstream` could pin every slot; no Host check against DNS rebinding | **Fixed** |
 | [D9](#d9) | Low | `demo/` | OTLP export is plaintext (`insecure: true`) | Open, by design |
 | [D10](#d10) | Low | `demo/` | Images pinned by tag, not by digest | Open, deliberate |
-| [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | Open |
+| [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | **Partly fixed** — TLS-only, multipart cleanup; logging, Object Lock, required KMS open |
 | [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | Open |
 | [D14](#d14) | **Medium** | `demo/` | Unauthenticated write and control paths into Prometheus, Loki and the collector | **Partly fixed** — lifecycle API off; remote-write and Loki push kept, loopback-only |
 | [D15](#d15) | **Medium** | `demo/` | Logs reached Loki unredacted; span redaction was a three-key denylist; Tempo took OTLP directly | **Fixed** — log redaction in Alloy, pattern redaction in the collector, Tempo gRPC only |
@@ -89,6 +89,8 @@ is out of scope by design; it is single-tenant by construction.
 | [D18](#d18) | **Medium** | `demo/lab` | Lab controller: unbounded stream subscribers, report bodies, worker IDs and bursts; internal URL echoed to viewers; innerHTML sinks and no CSP | **Fixed** |
 | [P13](#p13) | Low | `monitor/` | Listened on all interfaces; Visibility quoting missed `\`; budget-derive spliced server names into YAML; config had no upper bounds | **Fixed** |
 | [P14](#p14) | **Medium** | `demo/agent-python`, `demo/lab/pyworker` | Python images resolved ~50 transitive packages fresh at every build, without hashes | **Fixed** — hash-pinned lock files, `--require-hashes --no-deps`, drift check in CI; Maven enforcer not added |
+| [P15](#p15) | **Medium** | `terraform/modules/self-serve-observability` | Tenant strings spliced into PromQL, LogQL and dashboard JSON; a team could target another team's namespace | **Fixed** — strict validation, `jsonencode()`, platform-owned `allowed_namespaces` |
+| [P16](#p16) | Low | `terraform/` | Rotation expiries unvalidated; team tfvars could grant account Admin; `http://` codec server accepted | **Fixed** |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -575,7 +577,7 @@ configurations with a personal account that also has read access to the bucket.
 
 ---
 
-### <a id="p5"></a>P5 — Confused-deputy protection is opt-out · **Medium**
+### <a id="p5"></a>P5 — Confused-deputy protection is opt-out · **Medium** · **fixed** (opt-out is explicit)
 
 `aws/terraform/export-sink/main.tf` adds the `sts:ExternalId` condition only
 when `var.external_id != null`, and the variable has no default. The
@@ -592,6 +594,18 @@ bucket, KMS grants conditional. This is the one gap.
 
 **Fix** — make `external_id` required (drop the null default), or add a
 `precondition` that fails the plan when it is unset.
+
+**Done (2026-12-13 audit, M19), with one deviation.** `external_id` is now a
+required input with no default and must match AWS's ExternalId format. Opting
+out means `external_id = null` **and** `acknowledge_no_external_id = true`,
+which shows up in review. Principals must be IAM role ARNs: `*` and account
+roots are refused at plan. The audit asked for a mandatory value of at least
+16 characters. That was not done because Temporal's export-sink API has no
+ExternalId field (checked with `terraform providers schema -json`: the `s3`
+block is `aws_account_id`, `bucket_name`, `kms_arn`, `region`, `role_name`).
+The value has to come from Temporal's CloudFormation trust policy, so a
+guessed one would make every AssumeRole fail and stop export silently.
+`tests/sink.tftest.hcl` pins all of this, and CI runs it.
 
 ---
 
@@ -867,9 +881,14 @@ for the lab. CI now scans every built image on each push (P11), which is the
 scanner that tells you when a tag has moved under you. Dependabot (`docker`)
 proposes base-image bumps.
 
-<a id="p6"></a>**P6 — S3 controls not fully closed.** `aws/terraform/export-sink`
-has no bucket policy denying `aws:SecureTransport: false`, and no server access
-logging. Both are standard CIS controls for a bucket holding audit data.
+<a id="p6"></a>**P6 — S3 controls not fully closed · partly fixed.** `aws/terraform/export-sink`
+had no bucket policy denying `aws:SecureTransport: false`, and no server access
+logging. Both are standard CIS controls for a bucket holding audit data. The
+bucket now has a `Deny` on non-TLS requests, merged into the existing policy,
+and aborts multipart uploads left unfinished for seven days (audit L33). Those
+uploads are otherwise invisible and billed forever. **Still open by
+decision:** a required KMS key, Object Lock (immutability of the audit
+record) and server-access logging. Each needs a cost or retention decision.
 
 <a id="p7"></a>**P7 — Kubernetes hardening gaps.** `aws/k8s/worker/worker-deployment.yaml`
 sets `runAsNonRoot`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem`
@@ -986,6 +1005,33 @@ Worker. Its build could not be re-run to prove them (the Docker VM disk was
 full), and a Maven change that is not built is not a fix. Not verified: the
 two Python images were not rebuilt with the lock, for the same reason.
 
+<a id="p15"></a>**P15 — Self-serve module injection · fixed.** Audit M21.
+`team_name`, `namespace` and `task_queues` are spliced into PromQL, LogQL and
+the dashboard JSON. A quote or backslash broke out of the matcher, and a task
+queue of `.*` widened the alerts to every queue on the platform. All three
+are now validated against strict character sets. A platform-owned
+`allowed_namespaces` list bounds which namespace a team's dashboard and
+alerts may read, and a precondition refuses any other. **Breaking:** callers
+must now pass `allowed_namespaces`; `examples/04-self-serve` does. The
+dashboard's backslash escaping was also wrong and now uses `jsonencode()`. A
+`terraform test` pins the rendered matcher and every refusal; restoring the
+old escaping fails it.
+
+<a id="p16"></a>**P16 — Terraform input validation · fixed.** Audit L28, L30, I8.
+- **Credential rotation** (`patterns/03`): an expiry must be RFC3339, in the
+  future, at most `max_key_lifetime_days` (default 90) away, and different
+  from the other slot. Identical expiries would retire both keys at once.
+  The clock checks are preconditions against `plantimestamp()`, so an
+  expired slot fails the next plan, which is the prompt to rotate.
+- **team-onboarding**: account Admin now needs `allow_admin = true` from the
+  platform. The new test also exposed a pre-existing bug: an Admin member
+  never planned, because the module always sent namespace permissions and
+  the provider refuses them for an Admin. Fixed.
+- **namespace**: an `http://` codec server is refused, because the UI sends
+  decoded payloads (and optionally session credentials) to it. A namespace
+  with no authentication method is refused. API keys plus mTLS together need
+  `allow_dual_auth = true`.
+
 ---
 
 ## 4. Hardening checklist before this touches an environment
@@ -1001,7 +1047,7 @@ Ordered by consequence, not effort.
 - [x] Add TLS + credentials to the monitor (P1). Configure `deployment.tls` and `deployment.api_key_env`.
 - [x] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
 - [ ] Encrypt and lock the Terraform state backend; restrict who can read it (P4).
-- [ ] Make `external_id` required on the export sink (P5).
+- [x] Make `external_id` required on the export sink (P5). Opting out is now explicit.
 - [ ] Narrow the Nexus callback allow-list and disable insecure callbacks (D11).
 - [x] Move builders to Go 1.26 and bump `x/net`/`grpc` (P8). Done 2026-10-16; 0 reachable. Re-scan on every base-image move.
 - [ ] Decide your redaction policy for **logs** before shipping them to Loki. The demo's Alloy pipeline redacts known secret shapes (D15); that is a net, not a policy.

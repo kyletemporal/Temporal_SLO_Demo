@@ -88,6 +88,19 @@ platform team, and any number of teams can apply this module without colliding.
 | Where to page | Which alerts exist |
 | SDK language (units) | The dashboard layout |
 | Runbook link | Folder naming |
+| | **Which namespaces the team may read (`allowed_namespaces`)** |
+
+**The namespace matcher is the tenancy boundary.** Every team's series sit in
+the same Prometheus and Loki, so a team that set `namespace` to another team's
+would get a dashboard and alerts over that team's Workflows. The platform sets
+`allowed_namespaces` per team in the calling root, a precondition refuses any
+other namespace, and CODEOWNERS should keep that line out of team PRs.
+
+`team_name`, `namespace` and `task_queues` are validated against strict
+character sets because they are spliced into PromQL, LogQL and the dashboard
+JSON: a quote or backslash broke out of the matcher or the JSON, and a task
+queue of `.*` widened the matcher to every queue on the platform. `.` is
+escaped, so `a.b` matches the queue `a.b` only. `tests/` asserts both.
 
 Thresholds are deliberately not team-configurable. A team that needs different
 numbers should be talking to the platform team, and requiring that conversation

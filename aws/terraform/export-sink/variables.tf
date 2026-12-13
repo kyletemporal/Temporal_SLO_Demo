@@ -50,18 +50,50 @@ variable "temporal_cloud_principal_arns" {
     condition     = length(var.temporal_cloud_principal_arns) > 0
     error_message = "At least one Temporal Cloud principal ARN is required. Take it from the CloudFormation template in the Cloud UI — do not guess."
   }
+
+  # A role ARN, nothing wider. "*" or an account root ("arn:aws:iam::1:root")
+  # parsed and planned before, and either one trusts far more than Temporal's
+  # intermediary roles.
+  validation {
+    condition     = alltrue([for a in var.temporal_cloud_principal_arns : can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", a))])
+    error_message = "Each principal must be an IAM role ARN (arn:aws:iam::<12-digit account>:role/<name>). Wildcards and account roots are refused."
+  }
 }
 
 variable "external_id" {
   description = <<-EOT
-    sts:ExternalId for confused-deputy protection.
+    sts:ExternalId for confused-deputy protection. REQUIRED: there is no default.
 
-    Strongly recommended. Without it, anyone who learns your role ARN and can
-    persuade Temporal to assume roles could reach your bucket. Use the value
-    Temporal's CloudFormation template specifies.
+    Without it, another Temporal Cloud tenant who learns this role's ARN can
+    have Temporal's shared intermediary roles assume it and write forged
+    "audit" objects into the bucket.
+
+    Use the value in the trust policy of the CloudFormation template the Cloud
+    UI generates (Namespace -> Export -> Configure -> Manual). The export sink
+    API itself has no external-id field (temporalcloud provider 1.7 s3 block:
+    account, bucket, region, role, kms only), so this module cannot learn the
+    value; a guessed one makes every AssumeRole fail and export stops.
+    Confirm with `temporal cloud namespace export s3 validate` after apply.
+
+    If that template has no ExternalId condition, set this to null AND set
+    acknowledge_no_external_id = true. That is a deliberate, reviewable choice
+    instead of the silent default it used to be.
   EOT
   type        = string
-  default     = null
+
+  validation {
+    # AWS's own limits for an ExternalId: 2-1224 characters of [\w+=,.@:/-].
+    # Length is checked apart from the regex: RE2 refuses repeat counts over
+    # 1000, so "{2,1224}" made can() false for every value.
+    condition     = var.external_id == null || (can(regex("^[A-Za-z0-9_+=,.@:/-]+$", coalesce(var.external_id, "x"))) && length(coalesce(var.external_id, "")) >= 2 && length(coalesce(var.external_id, "")) <= 1224)
+    error_message = "external_id must be 2-1224 characters of letters, digits and _+=,.@:/- (AWS's ExternalId format), or null with acknowledge_no_external_id = true."
+  }
+}
+
+variable "acknowledge_no_external_id" {
+  description = "Set true only to run without an ExternalId condition. See external_id."
+  type        = bool
+  default     = false
 }
 
 variable "sink_name" {
@@ -74,6 +106,12 @@ variable "bucket_name" {
   description = "Bucket name. Defaults to temporal-history-<namespace>-<account-id>."
   type        = string
   default     = null
+}
+
+variable "abort_incomplete_multipart_days" {
+  description = "Days before an unfinished multipart upload is aborted and its parts deleted."
+  type        = number
+  default     = 7
 }
 
 variable "kms_key_arn" {

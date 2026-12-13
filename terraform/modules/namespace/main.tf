@@ -55,6 +55,19 @@ resource "temporalcloud_namespace" "this" {
     #
     # To intentionally delete, remove the guard in a separate, reviewed commit.
     prevent_destroy = true
+
+    precondition {
+      condition     = var.api_key_auth || var.accepted_client_ca != null
+      error_message = "No authentication method: set api_key_auth = true or provide accepted_client_ca."
+    }
+    precondition {
+      condition     = !(var.api_key_auth && var.accepted_client_ca != null) || var.allow_dual_auth
+      error_message = "api_key_auth and accepted_client_ca are both set. Pick one, or set allow_dual_auth = true once Temporal Support has enabled both methods for the account (pre-release; no High Availability)."
+    }
+    precondition {
+      condition     = var.certificate_filters == null || var.accepted_client_ca != null
+      error_message = "certificate_filters only apply to mTLS; set accepted_client_ca or drop the filters."
+    }
   }
 }
 

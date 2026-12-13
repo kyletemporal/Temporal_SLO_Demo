@@ -322,10 +322,25 @@ jobs:
             (cd "$d" && terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform validate) || fail=1
           done
           exit $fail
-      - name: terraform test (mocked AWS provider)
-        working-directory: aws/eks-selfhosted/terraform
+      - name: terraform test (mocked providers)
+        # Roots run against their committed lock files. Modules have no lock
+        # file of their own (their callers pin providers), so they init
+        # normally; the lock that creates is not committed. Every test here
+        # uses mock_provider: nothing reaches AWS or Temporal Cloud.
         run: |
-          if [ -d tests ]; then terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform test; fi
+          fail=0
+          for d in aws/eks-selfhosted/terraform aws/terraform/export-sink terraform/patterns/03-credential-rotation; do
+            echo "::group::$d"
+            (cd "$d" && terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform test) || fail=1
+            echo "::endgroup::"
+          done
+          for d in terraform/modules/*/; do
+            [ -d "$d/tests" ] || continue
+            echo "::group::$d"
+            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform test) || fail=1
+            echo "::endgroup::"
+          done
+          exit $fail
 
   parity:
     name: Go/Python GenAI contract parity

@@ -64,6 +64,19 @@ variable "team_members" {
   }
 }
 
+variable "allow_admin" {
+  description = <<-EOT
+    Permit account_access = "Admin" in team_members. Default false.
+
+    Account Admin is not a team-scoped role: it grants every namespace and
+    account settings. A team tfvars PR could otherwise grant it to any email it
+    lists, and only Owner was blocked. Turning this on is a platform decision;
+    keep the line under CODEOWNERS review.
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "create_timeout" {
   type    = string
   default = "15m"

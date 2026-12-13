@@ -45,7 +45,11 @@ locals {
   # team cannot end up with a dashboard scoped to itself and alerts scoped to
   # everyone.
   ns_sel = "namespace=\"${var.namespace}\""
-  tq_sel = length(var.task_queues) > 0 ? "task_queue=~\"${join("|", var.task_queues)}\"" : ""
+  # "." is the one regex metacharacter the validation admits; escape it so
+  # "a.b" matches only the queue "a.b". "\\\\." here is "\\." in the PromQL
+  # string, which is the regex \. — a literal dot.
+  tq_re  = join("|", [for q in var.task_queues : replace(q, ".", "\\\\.")])
+  tq_sel = length(var.task_queues) > 0 ? "task_queue=~\"${local.tq_re}\"" : ""
   sel    = local.tq_sel == "" ? local.ns_sel : "${local.ns_sel}, ${local.tq_sel}"
 
   # UNIT CONVERSION. Go and Java SDKs emit histograms in SECONDS; TypeScript,
@@ -64,8 +68,13 @@ locals {
   # produces INVALID JSON that Grafana rejects at apply time — caught here by
   # rendering the template and parsing it, which `terraform validate` does not do
   # because templatefile is only evaluated at plan time.
-  sel_json    = replace(local.sel, "\"", "\\\"")
-  ns_sel_json = replace(local.ns_sel, "\"", "\\\"")
+  #
+  # jsonencode, not replace("\"", "\\\""): the task-queue matcher contains
+  # backslashes (the escaped "."), and a quote-only escape let them through
+  # unescaped, so the JSON decoded to a different regex than the alerts used.
+  # Strip the outer quotes jsonencode adds; the template supplies its own.
+  sel_json    = trimsuffix(trimprefix(jsonencode(local.sel), "\""), "\"")
+  ns_sel_json = trimsuffix(trimprefix(jsonencode(local.ns_sel), "\""), "\"")
 }
 
 # The team's own space. prevent_destroy_if_not_empty guards against a removed
@@ -74,6 +83,15 @@ resource "grafana_folder" "team" {
   title                        = "Temporal — ${var.team_name}"
   uid                          = "temporal-${local.slug}"
   prevent_destroy_if_not_empty = true
+
+  lifecycle {
+    # The tenancy boundary. Every other resource here reads through the
+    # namespace matcher; refusing the folder refuses the whole module.
+    precondition {
+      condition     = contains(var.allowed_namespaces, var.namespace)
+      error_message = "namespace \"${var.namespace}\" is not in allowed_namespaces for team ${var.team_name}. The platform team maps teams to namespaces; ask them rather than editing the list in a team PR."
+    }
+  }
 }
 
 # Folder permissions are managed as a COMPLETE SET — anything not listed here is
