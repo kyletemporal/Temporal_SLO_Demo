@@ -139,6 +139,15 @@ services:
       HTTP_PORT: "8081"
       METRICS_PORT: "8077"
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+      # The chaos levers (stuckMode, failureRate, an orphan taskQueue,
+      # loopForever, failToolRate, a bogus provider) are refused with 403
+      # unless this is 1. ON here because breaking things is what this stack
+      # is for; OFF in the code's default so a copied API does not ship them.
+      # `CHAOS_ENABLED=0 make up` to see the API with them refused.
+      CHAOS_ENABLED: "${CHAOS_ENABLED:-1}"
+      # Models beyond the priced list in agent_types.go (comma-separated).
+      # Add the model's price there too, or the cost panel reads $0 for it.
+      AGENT_ALLOWED_MODELS: "${AGENT_ALLOWED_MODELS:-}"
     ports:
       - "127.0.0.1:8081:8081"
     networks: [tobs]
@@ -218,6 +227,9 @@ services:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-}"
+      # InvokeModel refuses a model outside the priced list, this, and the
+      # two *_MODEL values above. Same list the API checks.
+      AGENT_ALLOWED_MODELS: "${AGENT_ALLOWED_MODELS:-}"
     networks: [tobs]
 
   # The LangChain Worker is OPT-IN behind a compose profile.
@@ -244,6 +256,9 @@ services:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-}"
+      AGENT_ALLOWED_MODELS: "${AGENT_ALLOWED_MODELS:-}"
+      # fail_tool_rate is refused unless this is 1 (agent-python/limits.py).
+      CHAOS_ENABLED: "${CHAOS_ENABLED:-1}"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------

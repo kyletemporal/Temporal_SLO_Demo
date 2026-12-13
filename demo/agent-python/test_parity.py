@@ -38,6 +38,8 @@ ERROR_CASES = [
     ("529 overloaded_error", "overloaded"),
     ("401 authentication_error", "auth"),
     ("400 invalid_request_error", "bad_request"),
+    ('bad_request: unknown provider "x"', "bad_request"),
+    ('bad_request: model "x" is not allowed', "bad_request"),
     ("refusal: model declined", "refusal"),
     ("request timed out", "timeout"),
     ("503 service unavailable", "server_error"),

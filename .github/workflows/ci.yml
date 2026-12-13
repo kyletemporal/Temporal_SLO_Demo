@@ -279,6 +279,10 @@ jobs:
         run: |
           pip install --quiet -r requirements.txt
           python3 test_parity.py
+          python3 test_limits.py
+          # agent.py imports limits.py; a missing COPY in the Dockerfile or a
+          # broken import shows up here instead of as a crash-looping Worker.
+          python3 -c "import agent, workflow"
 
   hygiene:
     name: Repository hygiene

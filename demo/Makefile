@@ -342,6 +342,8 @@ agent-py-test: ## Verify the Python worker agrees with the Go worker (cost, taxo
 	@# a bare `python3 test_parity.py` fails with ModuleNotFoundError on a
 	@# perfectly good machine. Falling back to the image keeps the check
 	@# runnable everywhere, at the cost of building it once.
+	@# test_limits.py has no dependencies, so it always runs on the host.
+	@cd agent-python && python3 test_limits.py
 	@if python3 -c "import opentelemetry.exporter.otlp.proto.grpc.metric_exporter" 2>/dev/null; then \
 		cd agent-python && python3 test_parity.py; \
 	else \

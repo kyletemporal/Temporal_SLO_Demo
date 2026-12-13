@@ -62,7 +62,8 @@ is out of scope by design; it is single-tenant by construction.
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
 | [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
 | [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) were literals, so the documented override did nothing | **Fixed** — required variables, generated per checkout |
-| [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | Open, partly by design |
+| [D12](#d12) | **High** | `demo/app`, `demo/agent-python` | `/agent` let any caller choose provider, model, effort and an unbounded iteration count (denial of wallet) | **Fixed** — limits at the API, in `AgentWorkflow`, in `InvokeModel` and in the Python Activity |
+| [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
 | [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | Open |
 | [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | Open |
@@ -292,39 +293,96 @@ even before this change.
 
 ---
 
-### <a id="d6"></a>D6 — The order API accepts anything from anyone · **Medium**
+### <a id="d6"></a>D6 — The order API accepted anything from anyone · **Medium** · partly fixed
 
-`demo/app/api.go:68-146`. Four distinct issues, in descending order:
+`demo/app/api.go`, `/orders`. As found:
 
-1. **No request body limit.** `json.NewDecoder(r.Body).Decode(&req)` reads
-   without an `http.MaxBytesReader`, so a large POST is a memory-exhaustion DoS
-   against an unauthenticated endpoint.
-2. **`OrderID` is attacker-controlled and unvalidated**, concatenated straight
-   into the Workflow ID (`workflowIDPrefix + req.OrderID`, line 89). No length
-   cap, no charset restriction. A caller chooses Workflow IDs — enough to
-   collide with, or deliberately deduplicate against, legitimate executions.
-3. **`StuckMode` disables the execution timeout** (line 113-115), remotely, with
-   no authentication. Each such call creates a Workflow that never ends. This is
-   deliberate — it is how `chaos-stuck` demonstrates the case no metric can see,
-   and the comment explains it well — but it is a remotely-triggerable unbounded
-   resource leak, and it is reachable from the network per D2.
-4. **`TaskQueue` is attacker-controlled** (line 80), so a caller can enqueue to
-   any queue, including one nobody polls.
+1. **No request body limit.** The decoder read without an `http.MaxBytesReader`.
+2. **`OrderID` was attacker-controlled and unvalidated**, concatenated straight
+   into the Workflow ID. No length cap, no charset restriction.
+3. **`StuckMode` disabled the execution timeout** remotely, with no
+   authentication — and *any* non-empty value did so, while only `parked` and
+   `retry-storm` actually stall. A typo started an ordinary order with no
+   timeout.
+4. **`TaskQueue` was attacker-controlled**, so a caller could enqueue to any
+   queue, including one nobody polls.
 
-Errors are also returned to the caller verbatim (`err.Error()`, line 125),
-disclosing internal addresses and Temporal error detail.
+**Fixed** (`demo/app/limits.go`, tested in `limits_test.go`):
 
-**This is demo code and should stay simple.** The one change worth making
-regardless is the body limit, which costs a line and removes the only issue
-here that is a straightforward DoS:
+- Body capped at 64 KiB (`/agent`: 16 KiB); over the cap is a 413.
+- `orderId`, `runId` and `taskQueue` must match `^[A-Za-z0-9_.-]{1,64}$`.
+- `activityDelayMs` 0–60000, `failureRate` 0–1, `maxAttempts` 0–100, and
+  `stuckMode` must be `""`, `parked` or `retry-storm`.
+- **Every chaos lever is refused with 403 unless `CHAOS_ENABLED=1`**:
+  `stuckMode`, `failureRate > 0`, a non-default `taskQueue`, and on `/agent`
+  `loopForever`, `failToolRate > 0` and an unknown provider. The code defaults
+  to off, so a copied handler does not ship a remote "make Workflows that never
+  end" switch; `demo/docker-compose.yml` turns it on, because breaking things is
+  what the lab is for. Refused rather than silently zeroed: a load test whose
+  chaos had been quietly stripped would report a healthy system for the wrong
+  reason.
 
-```go
-r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-```
+**Still open, by design:** the API authenticates nobody. With chaos on, anyone
+who can reach 8081 can still start never-ending Workflows. Since D2 that means
+anyone on this host. Errors are still returned verbatim on the Temporal path
+(`err.Error()`), disclosing internal addresses.
 
-Do not copy this handler into a service. If you adapt it: authenticate it,
-validate `OrderID` against `^[A-Za-z0-9_-]{1,64}$`, allow-list task queues, and
-gate `StuckMode` behind a build tag or an env flag that is off by default.
+Do not copy this handler into a service without authentication in front of it.
+
+---
+
+### <a id="d12"></a>D12 — `/agent` was a denial-of-wallet endpoint · **High** · **fixed**
+
+`demo/app/api.go` (`/agent`), `agent_workflow.go`, `agent-python/agent.py`.
+Found by the 2026-12-13 audit (H1).
+
+With a provider key set on the agent Worker, anyone who could reach 8081 could
+send any provider, model, effort, prompt and `maxIterations`. There was a
+default but **no ceiling** on iterations, and every iteration re-sends the
+whole conversation, so input tokens grow roughly quadratically. The Python
+Activity had the same gap (`recursion_limit = max_iterations * 2`, model string
+trusted), and nothing at all sits in front of it.
+
+The offline mock is the default provider, which is why this was High and not
+Critical.
+
+**Fixed**, at every place the money can be spent, not only at the edge — a
+Workflow started directly against the Frontend never passes through the API:
+
+| Limit | API (`limits.go`) | `AgentWorkflow` | `InvokeModel` | Python Activity (`limits.py`) |
+|---|---|---|---|---|
+| `maxIterations` ≤ 12 | 400 | non-retryable `bad_request` | — | `bad_request` |
+| prompt ≤ 8000 bytes | 400 | non-retryable `bad_request` | — | `bad_request` |
+| model in allow-list | 400 | — (env-dependent; see below) | non-retryable `bad_request`, before any provider call | `bad_request` |
+| provider known | 400 (chaos: allowed, no call made) | — | `bad_request` | `bad_request` |
+| `effort` known value | 400 | — | — | — |
+| `failToolRate`, `loopForever` | 403 unless `CHAOS_ENABLED=1` | — | — | 403-equivalent unless `CHAOS_ENABLED=1` |
+
+The **model allow-list** is the priced models in `agentPricing` (an unpriced
+model is costed at $0, so it is also invisible on the cost panel), plus
+`AGENT_ALLOWED_MODELS`, plus — in the Workers — their own `ANTHROPIC_MODEL` /
+`OPENAI_MODEL` defaults. It is checked in the Activity rather than the Workflow
+because it depends on the Worker's environment, and a Workflow check would make
+replay depend on which Worker replays. The iteration and prompt checks are
+constants and sit behind `GetVersion("agent-input-limits")`, so an in-flight run
+started before the change replays on the old path instead of failing with a
+non-determinism error.
+
+Two related fixes in the same change:
+
+- `classifyLLMError` / `classify_error` did not recognise the `bad_request: …`
+  errors this code raises itself (unknown provider, now disallowed model), so
+  they classified as `unknown` — **retryable** — and each was retried three
+  times. Both languages now match `bad_request`, with parity cases.
+- `InvokeModel` records a refused model under the fixed label `not_allowed`,
+  not the caller's string, so a caller cannot mint one metric series per
+  request.
+
+**Still open:** no authentication and no per-caller token budget. The limits cap
+the cost of one run; they do not cap how many runs an anonymous caller starts.
+That is what loopback binding (D2) is for in the lab, and what authentication
+must be for anything else. Provider keys are still passed as container
+environment variables.
 
 ---
 

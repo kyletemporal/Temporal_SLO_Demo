@@ -27,7 +27,7 @@ RUN pip install -r requirements.txt
 # is most hosts, since this image exists precisely so nobody has to install
 # them. A few KB of pure-Python test in exchange for a check that can actually
 # be run is the right trade.
-COPY telemetry.py agent.py workflow.py worker.py test_parity.py ./
+COPY telemetry.py limits.py agent.py workflow.py worker.py test_parity.py test_limits.py ./
 
 # Non-root. SECURITY.md finding P4 applies to every service in this stack, and
 # a new one should not arrive already in violation.

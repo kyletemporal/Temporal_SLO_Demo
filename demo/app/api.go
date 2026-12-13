@@ -73,6 +73,25 @@ func runAPI() {
 	defer c.Close()
 
 	defaultQueue := env("TASK_QUEUE", defaultTaskQueue)
+	agentQueue := env("AGENT_TASK_QUEUE", defaultAgentTaskQueue)
+	mux := newAPIHandler(c, defaultQueue, agentQueue)
+
+	addr := ":" + env("HTTP_PORT", "8081")
+	log.Printf("api listening on %s (default task queue %q, chaos levers %s)",
+		addr, defaultQueue, map[bool]string{true: "ENABLED", false: "disabled"}[chaosEnabled()])
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	log.Fatalln(srv.ListenAndServe())
+}
+
+// newAPIHandler is split out of runAPI so request handling, and every limit in
+// limits.go, can be tested against a mocked client.
+func newAPIHandler(c client.Client, defaultQueue, agentQueue string) *http.ServeMux {
+	chaos := chaosEnabled()
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -87,8 +106,11 @@ func runAPI() {
 		}
 
 		var req startRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		if !decodeLimited(w, r, maxOrderBodyBytes, &req) {
+			return
+		}
+		if err := validateOrder(&req, defaultQueue, chaos); err != nil {
+			writeValidationError(w, err)
 			return
 		}
 
@@ -173,8 +195,6 @@ func runAPI() {
 	// Separate queues also make the two independently scalable, which is what
 	// the scale benchmark in scripts/scale-benchmark.sh measures.
 	// -------------------------------------------------------------------------
-	agentQueue := env("AGENT_TASK_QUEUE", defaultAgentTaskQueue)
-
 	mux.HandleFunc("/agent", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -182,8 +202,11 @@ func runAPI() {
 		}
 
 		var req agentRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		if !decodeLimited(w, r, maxAgentBodyBytes, &req) {
+			return
+		}
+		if err := validateAgent(&req, agentQueue, chaos); err != nil {
+			writeValidationError(w, err)
 			return
 		}
 		if req.Prompt == "" {
@@ -237,15 +260,7 @@ func runAPI() {
 		writeJSON(w, http.StatusAccepted, resp)
 	})
 
-	addr := ":" + env("HTTP_PORT", "8081")
-	log.Printf("api listening on %s (default task queue %q)", addr, defaultQueue)
-
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	log.Fatalln(srv.ListenAndServe())
+	return mux
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

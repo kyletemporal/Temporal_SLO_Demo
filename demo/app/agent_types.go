@@ -185,7 +185,11 @@ func classifyLLMError(err error) string {
 		return "timeout"
 	case strings.Contains(msg, "refusal"):
 		return "refusal"
-	case strings.Contains(msg, "400"), strings.Contains(msg, "invalid_request"):
+	// "bad_request" itself: the errors THIS code raises (unknown provider,
+	// disallowed model) say bad_request and contain no 400, so they fell to
+	// "unknown" — retryable — and each was retried three times.
+	case strings.Contains(msg, "400"), strings.Contains(msg, "invalid_request"),
+		strings.Contains(msg, "bad_request"):
 		return "bad_request"
 	case strings.Contains(msg, "500"), strings.Contains(msg, "502"), strings.Contains(msg, "503"):
 		return "server_error"
