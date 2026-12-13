@@ -19,6 +19,17 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/temporalio/dashboards.git"
+# A COMMIT, not the branch head (audit L20). These files are provisioned into a
+# Grafana that anonymous viewers open, so what lands must be what someone
+# looked at. Moving it is a reviewed change: bump the SHA, run this, and read
+# the diff of grafana/dashboards/community/. A branch or tag is refused unless
+# ALLOW_MUTABLE_REF=1, same rule as aws/eks-selfhosted/scripts/cloudshell.sh.
+PINNED_REF="4994df2cf98a901ec78217c111eda95ff087480d"   # master, 2026-08-14
+DASHBOARDS_REF="${DASHBOARDS_REF:-$PINNED_REF}"
+if ! [[ "$DASHBOARDS_REF" =~ ^[0-9a-f]{40}$ ]] && [ "${ALLOW_MUTABLE_REF:-0}" != 1 ]; then
+  echo "DASHBOARDS_REF=$DASHBOARDS_REF is not a 40-hex commit; set ALLOW_MUTABLE_REF=1 to fetch it anyway" >&2
+  exit 1
+fi
 DEST="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/grafana/dashboards/community"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -26,8 +37,11 @@ trap 'rm -rf "$TMP"' EXIT
 command -v git >/dev/null || { echo "git is required"; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is required"; exit 1; }
 
-echo "==> Cloning $REPO_URL"
-git clone --depth 1 "$REPO_URL" "$TMP/dashboards"
+echo "==> Fetching $REPO_URL at $DASHBOARDS_REF"
+git -C "$TMP" init -q dashboards
+git -C "$TMP/dashboards" fetch -q --depth 1 "$REPO_URL" "$DASHBOARDS_REF"
+git -C "$TMP/dashboards" checkout -q --detach FETCH_HEAD
+echo "    at commit $(git -C "$TMP/dashboards" rev-parse HEAD)"
 
 mkdir -p "$DEST"
 rm -f "$DEST"/*.json
@@ -90,6 +104,7 @@ for dir in server sdk; do
         0) echo "    + ${dir}-${base}.json" ;;
         3) echo "    - skipped ${dir}/${base}.json (not a Grafana dashboard)"
            skipped_format=$((skipped_format+1)) ;;
+        4) echo "    ! REFUSED ${dir}/${base}.json (unsafe content; see normalize_dashboard.py)" ;;
         *) echo "    ! skipped ${dir}/${base}.json (failed to normalize)" ;;
       esac
   done < <(find "$TMP/dashboards/$dir" -name '*.json' -print0)

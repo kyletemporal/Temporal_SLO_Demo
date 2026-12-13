@@ -93,6 +93,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P16](#p16) | Low | `terraform/` | Rotation expiries unvalidated; team tfvars could grant account Admin; `http://` codec server accepted | **Fixed** |
 | [P17](#p17) | **Medium** | `aws/eks-selfhosted` | Frontend open to every pod, no NetworkPolicy, no PSA; /16 API allowlist; DB password in argv; root smoke-test Job; state bucket trusted if it existed | **Partly fixed** — opt-in NetworkPolicies, PSA baseline, /24 floor, hardened Jobs, bucket owner checks; no mTLS or authorizer |
 | [P18](#p18) | **Medium** | CI | Narrow secret regex only; checkout tokens persisted; no job timeouts; no IaC scanning; no SBOM | **Fixed** |
+| [D21](#d21) | Low | `demo/k6`, `demo/scripts` | k6 load test could send an API key in plaintext and drive any address; community dashboards cloned from upstream HEAD | **Fixed** |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -1106,6 +1107,24 @@ Jobs), `terraform test` (EKS 7/7, with a /16 negative case), and shellcheck
   Checked on the `demo/app` image: CycloneDX 1.7, 85 components. Images are
   not published, so there is nothing to sign yet; cosign belongs with a
   publish step if one is ever added.
+
+<a id="d21"></a>**D21 — Load-test target guard; pinned community dashboards · fixed.**
+Audit L19, L20.
+- `demo/k6/worker-tuning/worker-tuning.js` refuses `TEMPORAL_API_KEY` with
+  `TEMPORAL_TLS=false`. Anything but localhost, `temporal` or
+  `host.docker.internal` also needs `CONFIRM_TARGET` set to the same
+  address, so a stale `TEMPORAL_ADDRESS` in a shell cannot load-test
+  production. Checked with `k6 inspect --include-system-env-vars`: both
+  refusals fire, and `temporal:7233` (what `make k6-tuning` uses) and a
+  confirmed remote both pass.
+- `scripts/fetch-community-dashboards.sh` fetches temporalio/dashboards at
+  a pinned commit (`4994df2`, master 2026-08-14), not HEAD, and prints it.
+  A branch or tag is refused without `ALLOW_MUTABLE_REF=1`.
+  `normalize_dashboard.py` refuses a dashboard with a non-core panel type or
+  `<script`/`javascript:`/`<iframe`/inline handlers. Upstream at the pin uses
+  only row, graph, text and timeseries, and none of the markers. Tested: a
+  plugin panel and a script payload are refused (exit 4); the real fetch
+  writes the same two dashboards as before.
 
 ---
 

@@ -48,6 +48,19 @@ const TLS_KEY = E('TEMPORAL_TLS_KEY', '');
 const TLS_CA = E('TEMPORAL_TLS_CA', '');
 // TLS defaults ON for anything that has credentials. Cloud never accepts plaintext.
 const TLS = E('TEMPORAL_TLS', API_KEY || TLS_CERT ? 'true' : 'false') === 'true';
+// Init code runs once per VU, so these throw before a single request is sent
+// (audit L19). TEMPORAL_TLS=false with a key would send it in the clear on
+// every call; refuse rather than warn.
+if (API_KEY && !TLS) {
+  throw new Error('TEMPORAL_API_KEY is set but TEMPORAL_TLS=false: refusing to send an API key over plaintext');
+}
+// This script can start thousands of Workflows a minute. Anything that is not
+// this machine or the Compose network has to be named twice, so a stale
+// TEMPORAL_ADDRESS in a shell cannot load-test production by accident.
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|temporal|host\.docker\.internal)(:\d+)?$/;
+if (!LOCAL_HOST.test(ADDRESS) && E('CONFIRM_TARGET', '') !== ADDRESS) {
+  throw new Error(`TEMPORAL_ADDRESS=${ADDRESS} is not local. Set CONFIRM_TARGET=${ADDRESS} to load-test it.`);
+}
 // Leftovers from an aborted run end on their own instead of piling up as
 // "stuck" Workflows on your SLO dashboards. Set it above your Workflow's real
 // duration plus the worst backlog you expect, or you terminate real work.
