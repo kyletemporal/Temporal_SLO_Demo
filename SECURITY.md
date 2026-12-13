@@ -4,7 +4,12 @@ Risk assessment for this repository, written from a DevSecOps standpoint, plus
 the process for reporting a vulnerability.
 
 Assessed 2026-08-18 against commit `d5beedf` and the working tree on top of it.
-Scans are reproducible — see [Re-running the scans](#re-running-the-scans).
+Re-assessed 2026-12-13 by an external audit against `3936137` (73 findings);
+the fixes and the findings deliberately left open are recorded per entry below
+and summarised in [What the 2026-12-13 audit left open](#audit-open). Entries
+cite files and keys, not line numbers: line numbers in this file had gone stale
+within a month. Scans are reproducible — see
+[Re-running the scans](#5-re-running-the-scans).
 
 ---
 
@@ -96,6 +101,8 @@ is out of scope by design; it is single-tenant by construction.
 | [D21](#d21) | Low | `demo/k6`, `demo/scripts` | k6 load test could send an API key in plaintext and drive any address; community dashboards cloned from upstream HEAD | **Fixed** |
 | [D22](#d22) | Low | `demo/`, `app-team/` | Make and env values spliced into shell, JSON and PromQL; `.env` sourced as a script | **Fixed** |
 | [D23](#d23) | Low | `demo/`, `monitor/` | Container hardening stopped at non-root; no `.dockerignore` where the build copies its whole context | **Fixed** for the nine services built here |
+| [D24](#d24) | Low | `demo/app`, `demo/agent-python` | Agent tools have no argument validation, per-tool authorization or approval (inert stubs today) | Documented — checklist before wiring real tools |
+| [D25](#d25) | Low | `demo/` | Prompts, tool arguments and results sit in plaintext Workflow history | Documented — use a payload codec for real data |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -458,7 +465,7 @@ answer where the version allows it. See `demo/docs/NEXUS.md`.
 
 ### <a id="p1"></a>P1 — The monitor cannot talk to a secured cluster · **Medium** · **fixed**
 
-`monitor/cmd/monitor/main.go:64`:
+The `client.Dial` call in `monitor/cmd/monitor/main.go` (as assessed):
 
 ```go
 c, err := client.Dial(client.Options{
@@ -545,7 +552,7 @@ environment, which in practice is where secrets land.
 Investigating this turned up a **pre-existing bug** rather than a leak. The two
 files at `terraform/patterns/01-environment-promotion/envs/{dev,prod}.tfvars`
 exist on disk but were **never committed** — `terraform/.gitignore` had been
-swallowing them. Meanwhile that pattern's `main.tf:11` tells you to run:
+swallowing them. Meanwhile the header comment of that pattern's `main.tf` tells you to run:
 
 ```
 terraform apply -var-file=envs/prod.tfvars
@@ -873,8 +880,8 @@ and returns 421 otherwise. It also defaults to listening on `127.0.0.1`
 (`LISTEN_ADDR`); Compose sets `:8095` because the Workers reach it over the
 Compose network. Still unauthenticated: anyone on this host can drive it.
 
-<a id="d9"></a>**D9 — Plaintext OTLP.** `demo/otel/collector.yaml:90` sets
-`tls.insecure: true` for the Tempo exporter. Compose-network-internal, so
+<a id="d9"></a>**D9 — Plaintext OTLP.** `demo/otel/collector.yaml` sets
+`exporters.otlp/tempo.tls.insecure: true`. Compose-network-internal, so
 demo-appropriate. Enable TLS when the collector and backend are on different
 hosts.
 
@@ -1168,6 +1175,67 @@ was full, so these were not rebuilt from this tree):
 - No `read-only file system`, `permission denied` or thread-creation errors
   in any log.
 
+<a id="d24"></a>**D24 — Before you wire real tools into the agents · documented.**
+Audit L1. The three agent tools (`lookup_order`, `check_inventory`,
+`quote_shipping`, in Go and Python) are inert stubs that return constants, so
+nothing here is exploitable. The pattern is what people copy. Before a tool
+touches real data or changes state:
+1. Validate arguments against a schema with types, ranges and patterns
+   (`weight_kg` accepts negatives today) and reject, not coerce.
+2. Authorize each call against the **caller's** identity, passed through
+   the Workflow, never the model's say-so.
+3. Put a human approval step (a Signal or Update the Workflow waits on) in
+   front of anything that changes state.
+4. Cap the final answer's length, and treat it as untrusted output wherever
+   it is rendered.
+5. Delimit tool output when it goes back to the model, and treat user, tool
+   and web content as data. That is defence in depth only: it does not stop
+   prompt injection, and 1–3 are the controls.
+6. Keep `OPENAI_BASE_URL` operator-set; never let a request choose it
+   (SSRF).
+OWASP LLM01, LLM05, LLM06.
+
+<a id="d25"></a>**D25 — Workflow history holds prompts in plaintext ·
+documented.** Audit L2. Agent prompts, tool arguments and results are Activity
+inputs and outputs, so they are stored in Workflow history for the retention
+period and shown in the Temporal UI (read-only since D2, but readable). The
+OTel side carries only provider, model, tool name, outcome and error type.
+For real user data, add a payload codec (`converter.NewCodecDataConverter` in
+Go, `PayloadCodec` in Python) that encrypts payloads before they leave the
+Worker, and run a codec server for the UI. The demo stays plaintext so its
+histories can be read.
+
+---
+
+### <a id="audit-open"></a>What the 2026-12-13 audit left open
+
+Everything below was considered and deliberately not changed in code. Each
+has a reason; most need a decision, a cluster, or a repository setting rather
+than a file.
+
+| Audit id | What | Why not done here |
+|---|---|---|
+| M5 (rest) | TLS/API key for `nsctl.sh` and the Go demo app and lab clients | They talk only to the Compose or self-hosted Frontend this repo runs. The clients people copy (monitor, Python Workers, Java) are done (P1, P12) |
+| M11 | Digest-pinned Compose images; dated Karpenter AMI alias; cosign | Tags kept on purpose (D10), with Trivy in CI and Dependabot to move them. A dated AMI alias cannot be checked offline, and a wrong one stops node launches |
+| M14 (Java) | `maven-enforcer-plugin`, checksum policy | Needs a Java build to prove; the Docker disk was full |
+| M16 (rest) | Image signing and provenance | Nothing is published; SBOMs are generated (P18) |
+| M18 (rest) | Frontend mTLS and an authorizer on EKS | Needs a CA, cert distribution and a live cluster. Opt-in NetworkPolicies were added (P17) |
+| M20 | Remote encrypted backend for every example root | Forces cloud credentials onto `terraform init` for runnable examples; trade-off documented in `terraform/BEST-PRACTICES.md` (P4) |
+| M22 (setting) | GitHub Private Vulnerability Reporting | A repository setting; §6 routes to it. **Enable it** |
+| L16 (setting) | GitHub secret scanning and push protection | Repository settings. gitleaks runs in CI meanwhile (P18) |
+| L36 (setting) | Branch protection requiring review, CI and CodeQL | Repository setting; CODEOWNERS exists |
+| L23 | Pin the RDS CA bundle hash; `helm --verify` | AWS rotates the bundle (a pin breaks deploys); the charts ship no provenance files |
+| L25 | Worker API key as a mounted file | Application change, paired with M5 |
+| L26 | Customer-managed KMS keys and connection logging for RDS | Cost and key-ownership decisions; parameter changes need a reboot |
+| L27 | Rotation runbook for the app DB and Grafana passwords | Needs verifying on a cluster |
+| L29 | Split-ownership pattern reads all platform state | Pattern redesign (hand-off via SSM or Secrets Manager) |
+| L31 | Self-serve folder permissions default open; cluster-wide selectors | Requiring team IDs breaks the documented first apply; selector and RBAC changes need a cluster |
+| I2 | Chaos code behind a build tag | Gated at runtime by `CHAOS_ENABLED` (D12); a build-tag split is a larger refactor |
+| I3 | Java Prometheus endpoint binds all interfaces | Not published on the host; a pod needs it reachable for scraping |
+| I5 | `pip-audit`; dated price table | Trivy scans the installed Python packages in CI (P11) |
+| I9 | `-auto-approve` behind a typed prompt | Acceptable as is (typed name, final snapshot) |
+| M7 (default) | Anonymous Grafana default **on** | Deviation, explained in D4: loopback-only now, and off breaks every trace link |
+
 ---
 
 ## 4. Hardening checklist before this touches an environment
@@ -1256,13 +1324,24 @@ This is a **community** repository. It is not a Temporal product, it is not
 supported by Temporal, and it carries no security SLA — see `LICENSE` and the
 statement in `README.md`.
 
-- **In this repository:** open a GitHub issue, or contact the maintainer
-  directly for anything you would not want in a public issue. Please include the
-  commit, the file and a reproduction.
-- **In Temporal itself** (Server, SDKs, Cloud): report to Temporal via
-  <https://temporal.io/security>, not here.
-- **In an upstream component** (Grafana, Loki, Tempo, Alloy, Pyroscope,
-  OpenTelemetry Collector, Postgres): report upstream. If it also needs a change
-  here — a version bump, a configuration default — an issue here is welcome.
+**In this repository — privately first.** Use GitHub's private reporting:
+the repository's **Security** tab → **Report a vulnerability**
+(`/security/advisories/new`). Do not put exploit details in a public issue.
+If that button is missing, open an issue that says only "security contact
+requested", and the maintainer will open a private advisory with you.
+
+- **What to send:** the commit, the file and key, and a reproduction.
+- **What to expect:** acknowledgement within 5 working days. A fix or a
+  documented decision (fixed, accepted, out of scope) within 90 days, after
+  which the advisory is published whether or not a fix exists. Credit is
+  given unless you ask otherwise.
+- **Supported:** `main` only. There are no releases or back-ports.
+
+**In Temporal itself** (Server, SDKs, Cloud): report to Temporal via
+<https://temporal.io/security>, not here.
+
+**In an upstream component** (Grafana, Loki, Tempo, Alloy, Pyroscope,
+OpenTelemetry Collector, Postgres): report upstream. If it also needs a change
+here — a version bump, a configuration default — an issue here is welcome.
 
 No bounty is offered. Findings will be acknowledged in the risk register above.

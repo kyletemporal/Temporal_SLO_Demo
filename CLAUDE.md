@@ -221,6 +221,71 @@ and never fires, or a number that looks like data and is not.
 - **k6 init code runs once per VU.** A run id made there gave 4 VUs 4 ids, and
   the teardown counted 0 of 88 still running. Make per-run values in `setup()`.
 
+## Security rules
+
+`SECURITY.md` is the risk register; read the entry for anything you touch, and
+update it **in the same change** (cite keys and names, not line numbers — line
+numbers went stale within a month). Check work against OWASP ASVS 5.0, CWE
+(Top 25 first), NIST SSDF 1.1 and OWASP's Secure Coding with AI guidance; in
+commits, cite the finding id, CWE and ASVS chapter. Never claim compliance with
+a framework — claim the checks you ran, and say what you could not verify.
+
+**Network, auth, input**
+- Publish ports on `127.0.0.1` (`"127.0.0.1:p:p"`). LAN sharing is the opt-in
+  `docker-compose.lan.yml`, which exposes only Grafana (login) and the
+  read-only Temporal UI. Listeners in code default to loopback too (pprof,
+  monitor, lab controller); containers opt in with an explicit flag.
+- No literal credentials anywhere. Compose uses `${VAR:?…}`;
+  `scripts/ensure-env.sh` generates values into `demo/.env`. Read `.env` as
+  data, never `source` it.
+- Every HTTP handler: body size limit, allow-list and bounds validation,
+  server timeouts, and a stable error string to the caller with the detail
+  in the log. Nothing here authenticates callers yet; the limits ARE the
+  access control (D6, D12), so do not loosen one without replacing it.
+- Clients: TLS and API key/mTLS from env or files. Plaintext is the default
+  only because the Compose Frontend is plaintext. An API key over plaintext
+  is refused, never warned about.
+- Make variables reach recipes through `export` and `"$$VAR"`, never by
+  pasting `$(VAR)` into a command; build JSON with `json.dumps`.
+
+**LLM and agents**
+- Iterations, prompt size, model and provider are capped and allow-listed at
+  the API **and** again where money is spent (Workflow, Activity), because a
+  Workflow started straight against 7233 skips the API. Same values in Go
+  (`limits.go`) and Python (`limits.py`).
+- Chaos levers are honoured only with `CHAOS_ENABLED=1`.
+- No prompts, completions or secrets in metric labels or logs. The collector
+  and Alloy redact (D15); that is a net, not permission.
+
+**Supply chain and CI**
+- Actions by commit SHA with the version in a comment (CI enforces it).
+  CI tools run from images pinned by digest. Compose image tags stay tags
+  (D10); CI's Trivy gate is what tells you when one has moved.
+- Commit `.terraform.lock.hcl` for roots; CI inits with `-lockfile=readonly`.
+- Python images install `requirements.lock` with `--require-hashes`; re-lock
+  after editing `requirements.txt` (CI checks they agree).
+- Before adding a package, image, action or module, confirm it exists and is
+  the intended publisher. Never guess a name or a version.
+- Gates block: no `continue-on-error`, no `|| true`. A real exception goes in
+  `.trivyignore.yaml` or `.hadolint.yaml` with a reason (and an expiry for
+  Trivy).
+- Never run code from a mutable ref with privileged credentials
+  (`cloudshell.sh`, community dashboards: SHA or `ALLOW_MUTABLE_REF=1`).
+
+**Infrastructure**
+- Containers built here: numeric non-root `USER`, and the Compose
+  `x-hardened` anchor (no-new-privileges, drop ALL). Kubernetes: non-root,
+  no escalation, drop ALL, RuntimeDefault seccomp, no SA token unless needed.
+- Cross-account trust carries an ExternalId unless explicitly acknowledged;
+  buckets deny non-TLS. Never output a token; state holding one is a secret.
+
+**Process**
+- Ports, auth, IAM, CI, Dockerfiles and limits files are in `CODEOWNERS`:
+  an assistant's change there needs human review, and the PR says it was
+  AI-assisted.
+- Do not run `terraform apply`, `docker prune`, or anything against AWS or a
+  live cluster without explicit approval in the conversation.
+
 ## Design commitments
 
 **No `workflow_id` or `run_id` as a label.** Anywhere — metrics, Loki, Pyroscope.

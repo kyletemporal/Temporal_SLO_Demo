@@ -189,7 +189,7 @@ jobs:
         # the same `git diff`: a hand-swapped or stale protoset fails CI.
         run: cd tools/k6protoset && go run . ../../demo/k6/worker-tuning/temporal-api.protoset
       - name: regenerate and diff
-        # The repo rule is "edit the generator, not the JSON" (CONTRIBUTING.md).
+        # The repo rule is "edit the generator, not the JSON" (CLAUDE.md, Working rules).
         # Nothing enforced it, and hand-edits to generated dashboards are
         # silently reverted on the next run. This turns that into a failure at
         # review time instead of a surprise later.
