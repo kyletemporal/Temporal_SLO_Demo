@@ -19,7 +19,9 @@
 #                       laptop's /32 here if you want kubectl / port-forward
 #                       from it (CloudShell cannot open the UI or Grafana)
 #   NUM_HISTORY_SHARDS  first deploy only; permanent         default 512
-#   REPO_REF            git branch/tag to deploy             default main
+#   REPO_REF            full 40-character commit SHA to deploy   default: the
+#                       reviewed commit pinned below. A branch or tag name
+#                       is refused unless ALLOW_MUTABLE_REF=1.
 #
 # Why it is shaped like this — four CloudShell facts:
 #
@@ -43,7 +45,16 @@ set -euo pipefail
 ENV_NAME="${ENV_NAME:-temporal-selfhosted}"
 # Overridable so the script keeps working when the repository moves.
 REPO_URL="${REPO_URL:-https://github.com/kyletemporal/Temporal_SLO_Demo.git}"
-REPO_REF="${REPO_REF:-main}"
+# A COMMIT, not a branch. This script runs Terraform and Helm with the console
+# user's credentials — admin on the account, and cluster-admin afterwards — so
+# whatever REPO_REF resolves to runs with those rights. With `main` here, a
+# force-push or a compromised maintainer account became account compromise for
+# everyone who ran `cloudshell.sh up` next. A SHA cannot be moved.
+#
+# Bump it deliberately, to a commit someone has reviewed, in its own change.
+# CI checks it is a full SHA (hygiene job). Audit finding M17.
+PINNED_REF="393613714305d2d96d243bf4049e6e1fd66c071e"
+REPO_REF="${REPO_REF:-$PINNED_REF}"
 REPO_DIR="${REPO_DIR:-$HOME/Temporal_SLO_Demo}"
 
 TERRAFORM_VERSION="1.15.8"
@@ -121,14 +132,35 @@ install_tools() {
 # does not eat the 1 GB home.
 # -----------------------------------------------------------------------------
 fetch_repo() {
-  if [ -d "$REPO_DIR/.git" ]; then
-    say "updating $REPO_DIR ($REPO_REF)"
-    git -C "$REPO_DIR" fetch --depth 1 origin "$REPO_REF" -q
-    git -C "$REPO_DIR" checkout -q -B "$REPO_REF" FETCH_HEAD
-  else
-    say "cloning $REPO_URL ($REPO_REF)"
-    git clone -q --depth 1 --branch "$REPO_REF" "$REPO_URL" "$REPO_DIR"
+  if ! [[ "$REPO_REF" =~ ^[0-9a-f]{40}$ ]]; then
+    # A branch or tag can be moved after you read it; refuse unless asked.
+    [ "${ALLOW_MUTABLE_REF:-0}" = 1 ] ||
+      die "REPO_REF=$REPO_REF is not a full commit SHA. This script runs with admin
+     credentials, so it deploys only an immutable commit. Use a 40-character SHA,
+     or set ALLOW_MUTABLE_REF=1 to accept whatever $REPO_REF points at right now."
+    warn "deploying MUTABLE ref '$REPO_REF' (ALLOW_MUTABLE_REF=1)"
   fi
+  # Fetch by ref into a plain repo rather than `git clone --branch`, which
+  # only accepts branch and tag names. GitHub serves a shallow fetch of any
+  # commit reachable from its refs.
+  if [ ! -d "$REPO_DIR/.git" ]; then
+    say "cloning $REPO_URL ($REPO_REF)"
+    git init -q "$REPO_DIR"
+    git -C "$REPO_DIR" remote add origin "$REPO_URL"
+  else
+    say "updating $REPO_DIR ($REPO_REF)"
+    git -C "$REPO_DIR" remote set-url origin "$REPO_URL"
+  fi
+  git -C "$REPO_DIR" fetch -q --depth 1 origin "$REPO_REF"
+  git -C "$REPO_DIR" checkout -q --detach FETCH_HEAD
+  # Prove what is about to run. For a SHA this must match exactly; for a
+  # mutable ref, print it so the log records what was actually deployed.
+  local head
+  head="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  if [[ "$REPO_REF" =~ ^[0-9a-f]{40}$ ]] && [ "$head" != "$REPO_REF" ]; then
+    die "checked out $head, expected $REPO_REF — refusing to run it"
+  fi
+  printf 'deploying commit %s\n' "$head"
   ROOT="$REPO_DIR/aws/eks-selfhosted"
   TF_DIR="$ROOT/terraform"
   [ -d "$TF_DIR" ] || die "$TF_DIR not found in $REPO_REF"

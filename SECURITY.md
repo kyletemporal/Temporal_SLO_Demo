@@ -70,6 +70,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
 | [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
+| [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
 | [P8](#p8) | **Medium** | Go | Reachable standard-library and `golang.org/x/net` vulnerabilities | **Fixed** 2026-10-16 (Go 1.26 builders, x/net v0.61.0) |
 | [D7](#d7) | Low | `demo/app`, `monitor/` | No `WriteTimeout`/`IdleTimeout` on HTTP servers | Open |
 | [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | Open |
@@ -587,6 +588,37 @@ every image build. Both together:
 
 `govulncheck` inside `golang:1.26-alpine` (the images' own toolchain):
 **`demo/app` 0, `monitor` 0.** Images rebuilt and the stack re-verified.
+
+---
+
+### <a id="p9"></a>P9 — Mutable refs where code runs with privilege · **Medium** · **fixed**
+
+Found by the 2026-12-13 audit (M12, M17).
+
+- **GitHub Actions** were pinned by tag (`actions/checkout@v4`), and
+  `ludeeus/action-shellcheck` by `@master`. A moved tag or branch runs
+  arbitrary code in CI. Every `uses:` is now a full commit SHA with the
+  release in a comment (`@11d5960… # v4.4.0`), resolved from each action's
+  latest release in the same major. The shellcheck action moved from `master`
+  to release 2.0.0; `master` was two commits ahead, touching only its own
+  tests and README.
+- **`aws/eks-selfhosted/scripts/cloudshell.sh`** cloned `main` and ran
+  Terraform, Helm and kubectl with the console user's credentials — admin on
+  the account, cluster-admin afterwards. A force-push to `main` was account
+  compromise for the next person to run `up`. It now defaults to a pinned
+  commit (`PINNED_REF`), fetches it by SHA, and refuses to run if `HEAD` is not
+  exactly that commit. A branch or tag in `REPO_REF` is refused unless
+  `ALLOW_MUTABLE_REF=1`.
+
+The CI `hygiene` job fails if any `uses:` is not a 40-hex SHA with a version
+comment, or if `PINNED_REF` is not a full SHA.
+
+**Still open.** The README's `curl` fetches the script itself from `main`;
+pin the URL to a reviewed SHA to close that too (the README says so). The
+Terraform, Helm and kubectl checksums come from the same origin as the
+binaries, so they detect corruption, not a compromised release host; HashiCorp's
+signed `SHA256SUMS.sig` is not yet verified. Bump `PINNED_REF` deliberately,
+in its own reviewed change.
 
 ---
 
