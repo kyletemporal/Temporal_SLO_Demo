@@ -6,7 +6,7 @@
 # `docker compose --profile langchain build agent-worker-langchain`, and run
 # `make agent-py-test` — not silently at build time.
 
-temporalio==1.32.0
+temporalio==1.38.0
 
 # LangChain 1.x. The agent entry point is `create_agent` from
 # `langchain.agents`; the 0.x `AgentExecutor` / `initialize_agent` APIs that

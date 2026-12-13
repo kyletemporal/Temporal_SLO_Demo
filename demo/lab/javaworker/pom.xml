@@ -33,6 +33,26 @@
 
   <dependencyManagement>
     <dependencies>
+      <!--
+        Jackson and Guava override the versions temporal-sdk 1.28.4 brings in
+        (jackson 2.14.2, guava 32.0.1-jre), which carry eight HIGH Jackson CVEs
+        and one Guava CVE fixed upstream (Trivy, 2026-12-13). The SDK stays on
+        1.28.4 on purpose (see above); only these transitive libraries move.
+        Both are backward-compatible within their major. Listed BEFORE any
+        other BOM so they win.
+      -->
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>2.18.11</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>com.google.guava</groupId>
+        <artifactId>guava</artifactId>
+        <version>33.7.2-jre</version>
+      </dependency>
       <dependency>
         <groupId>io.micrometer</groupId>
         <artifactId>micrometer-bom</artifactId>

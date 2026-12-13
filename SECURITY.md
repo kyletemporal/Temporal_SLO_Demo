@@ -72,6 +72,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
 | [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
 | [P10](#p10) | **Medium** | CI | shellcheck and govulncheck could not fail the build; `tools/k6protoset` never scanned | **Fixed** |
+| [P11](#p11) | **Medium** | images, CI | No Dockerfile was linted, built or scanned in CI; all six images carried fixable HIGH/CRITICAL CVEs | **Fixed** — hadolint + Trivy gate per image; numeric non-root `USER` |
 | [P8](#p8) | **Medium** | Go | Reachable standard-library and third-party vulnerabilities | **Fixed** 2026-10-16; regressed; **re-fixed** 2026-12-13 (OTel v1.47.0, x/net v0.64.0, grpc v1.83.1) |
 | [D7](#d7) | Low | `demo/app`, `demo/lab`, `monitor/` | Missing HTTP server timeouts; lab controller had none at all | **Fixed** |
 | [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | **Fixed** — `127.0.0.1` |
@@ -680,6 +681,40 @@ No `continue-on-error` or `|| true` remains in a gate.
 
 ---
 
+### <a id="p11"></a>P11 — Images nobody scanned · **Medium** · **fixed**
+
+Found by the 2026-12-13 audit (M16, L14). CI built none of the six
+Dockerfiles, so nothing linted or scanned what actually runs. The first Trivy
+0.77.0 pass (`--severity HIGH,CRITICAL --ignore-unfixed`) found fixable
+findings in **every** image:
+
+| Image | What was in it | Fix |
+|---|---|---|
+| `demo/app`, `demo/lab`, `monitor` | Alpine busybox (CVE-2026-140044); `klauspost/compress` v1.19.1; `grpc` v1.83.1 (CVE-2026-84445) | `apk upgrade` in the build; compress v1.20.2, grpc v1.83.2 |
+| `demo/agent-python` | `temporalio` 1.32.0, whose wheel bundles the Rust `zip` crate 8.6.0 (CRITICAL, CVE-2026-115905); Debian glibc, OpenSSL, zstd | `temporalio==1.38.0` (zip 9.9.0); `apt-get upgrade` |
+| `demo/lab/pyworker` | `temporalio` 1.34.0 (same `zip` crate); Debian base | same |
+| `demo/lab/javaworker` | Jackson 2.14.2 (8 findings) and Guava 32.0.1, both transitive through the SDK; Ubuntu glibc | `jackson-bom` 2.18.11 and Guava 33.7.2 in `dependencyManagement`; `apt-get upgrade` |
+
+After the fixes all six rebuild, Trivy exits 0 on each, the Java build's
+`TuningFlagTest` passes against the overridden Jackson/Guava, and both Python
+images import their Worker modules on 1.38.0.
+
+Every image now runs as `USER 10001` rather than a named user. A name cannot
+be checked by Kubernetes `runAsNonRoot` without the image's `/etc/passwd`
+(hadolint DL3066), so a named non-root user is rejected there as unverifiable.
+
+CI's `images` job runs per Dockerfile: hadolint v2.16.1 at
+`--failure-threshold warning` (accepted rule exceptions and their reasons in
+`.hadolint.yaml`), `docker build --pull`, then Trivy on a `docker save`
+tarball, which fails on any fixable HIGH or CRITICAL. Both tools run from
+images pinned by digest, not third-party actions (P9), and Trivy never gets
+the Docker socket.
+
+**The Python lab figures in `demo/lab/README.md` were measured on 1.34.0** and
+have not been re-measured on 1.38.0.
+
+---
+
 ### Low-severity findings
 
 <a id="d7"></a>**D7 — Missing HTTP server timeouts · fixed.** `demo/app/api.go` and
@@ -725,7 +760,9 @@ hosts.
 `${VAR:-version}` tags. Tags are mutable, so a rebuild can silently pull
 different bytes. Deliberate: it is also what lets a rebuild pick up the Go
 patch release that fixes P8 without a code change. Digest-pin for production, keep tags
-for the lab, and if you digest-pin add a scanner to tell you when to move.
+for the lab. CI now scans every built image on each push (P11), which is the
+scanner that tells you when a tag has moved under you. Dependabot (`docker`)
+proposes base-image bumps.
 
 <a id="p6"></a>**P6 — S3 controls not fully closed.** `aws/terraform/export-sink`
 has no bucket policy denying `aws:SecureTransport: false`, and no server access
@@ -771,8 +808,8 @@ local Go, which will report a different stdlib version:
 ```bash
 docker run --rm -v "$PWD":/src -w /src golang:1.26-alpine sh -c '
   apk add --no-cache git >/dev/null
-  go install golang.org/x/vuln/cmd/govulncheck@latest >/dev/null
-  for m in demo/app monitor; do echo "== $m"; (cd $m && /go/bin/govulncheck ./...); done'
+  go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 >/dev/null
+  for m in demo/app demo/lab monitor tools/k6protoset; do echo "== $m"; (cd $m && /go/bin/govulncheck ./...); done'
 ```
 
 **Committed secrets** — history as well as the working tree:
@@ -782,11 +819,20 @@ docker run --rm -v "$PWD":/repo zricethezav/gitleaks:latest detect --source=/rep
 docker run --rm -v "$PWD":/repo zricethezav/gitleaks:latest detect --source=/repo
 ```
 
-**Container images:**
+**Container images** — what CI's `images` job runs. Trivy reads a saved
+tarball, so it never needs the Docker socket:
 
 ```bash
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-  aquasec/trivy:latest image temporal-obs-demo-api:latest
+TRIVY=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+HADOLINT=hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d
+for c in demo/app demo/lab monitor demo/agent-python demo/lab/pyworker demo/lab/javaworker; do
+  docker run --rm -i -v "$PWD/.hadolint.yaml:/cfg/hadolint.yaml:ro" "$HADOLINT" \
+    hadolint --config /cfg/hadolint.yaml --failure-threshold warning - < "$c/Dockerfile"
+  docker build --pull -q -t "scan/$(basename "$c")" "$c"
+  docker save "scan/$(basename "$c")" -o /tmp/image.tar
+  docker run --rm -v /tmp:/w "$TRIVY" image --input /w/image.tar \
+    --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+done
 ```
 
 **Terraform:**

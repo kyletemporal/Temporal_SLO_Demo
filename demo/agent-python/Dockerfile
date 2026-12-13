@@ -10,6 +10,12 @@
 
 FROM python:3.12-slim AS base
 
+# apt-get upgrade: the base tag lags Debian/Ubuntu security releases, so a
+# fresh pull can still carry fixed-upstream CVEs (measured 2026-12-13: glibc,
+# OpenSSL and zstd HIGHs in a current image). Trivy in CI fails the build on
+# what this leaves behind.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -32,6 +38,8 @@ COPY telemetry.py limits.py agent.py workflow.py worker.py test_parity.py test_l
 # Non-root. SECURITY.md finding P4 applies to every service in this stack, and
 # a new one should not arrive already in violation.
 RUN useradd --create-home --uid 10001 agent && chown -R agent:agent /app
-USER agent
+# Numeric, not the name: Kubernetes runAsNonRoot can only verify a numeric
+# USER, and refuses to start a pod whose image names one (hadolint DL3066).
+USER 10001
 
 CMD ["python", "worker.py"]

@@ -56,9 +56,12 @@ None of that project's code is used here; it has no license.
 The difference is that **nothing here is modelled**. There are no simulated
 tasks or modelled queues, and no CPU model:
 - Workflows run on the demo's real Temporal OSS server.
-- Each lane is a real Worker: Go SDK 1.47.0, Python SDK 1.34.0 and Java SDK
+- Each lane is a real Worker: Go SDK 1.47.0, Python SDK 1.38.0 and Java SDK
   1.28.4, on Task Queues `lab-go`, `lab-python` and `lab-java`. The Java lane is
   tuned through a feature flag; see [Java lane](#java-lane-tuning-behind-a-feature-flag).
+  The Python lane moved from 1.34.0 to 1.38.0 on 2026-12-13 to clear a CRITICAL
+  advisory in the Rust `zip` crate bundled in the 1.34 wheel; the Python
+  figures below were measured on 1.34.0 and have not been re-measured since.
 - Every slot, poller, latency and cache figure is the SDK's own metric,
   captured as it's emitted.
 - CPU is the Worker process's measured CPU time.

@@ -1,0 +1,12 @@
+# hadolint configuration. CI runs hadolint on every Dockerfile and fails on
+# warnings and errors (.github/workflows/ci.yml, job `images`).
+#
+# Each ignore below is a decision, with its reason. Add to this list only with
+# a reason a reviewer can check.
+ignored:
+  # DL3018 "Pin versions in apk add". Alpine removes superseded package
+  # versions from its mirrors, so `apk add ca-certificates=20241121-r1` stops
+  # building the day the next revision ships — the build breaks for a reason
+  # unrelated to any change here. The base image tag is the pin, Trivy (same
+  # job) is what notices a vulnerable package, and Dependabot moves the base.
+  - DL3018
