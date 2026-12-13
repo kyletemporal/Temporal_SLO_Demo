@@ -81,6 +81,8 @@ is out of scope by design; it is single-tenant by construction.
 | [D10](#d10) | Low | `demo/` | Images pinned by tag, not by digest | Open, deliberate |
 | [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | Open |
 | [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | Open |
+| [D14](#d14) | **Medium** | `demo/` | Unauthenticated write and control paths into Prometheus, Loki and the collector | **Partly fixed** — lifecycle API off; remote-write and Loki push kept, loopback-only |
+| [D15](#d15) | **Medium** | `demo/` | Logs reached Loki unredacted; span redaction was a three-key denylist; Tempo took OTLP directly | **Fixed** — log redaction in Alloy, pattern redaction in the collector, Tempo gRPC only |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -715,6 +717,58 @@ have not been re-measured on 1.38.0.
 
 ---
 
+### <a id="d14"></a>D14 — Unauthenticated writes into the telemetry stores · **Medium** · partly fixed
+
+Found by the 2026-12-13 audit (M8). The repo's subject is SLOs, and every
+store an SLO is computed from accepted unauthenticated writes: Prometheus ran
+with `--web.enable-lifecycle` (`POST /-/quit`, `/-/reload`) and
+`--web.enable-remote-write-receiver` (anyone can write a series, including a
+fake SLI); Loki runs with `auth_enabled: false`; the collector accepts any
+OTLP.
+
+- `--web.enable-lifecycle` is **removed**. Nothing in the demo called it;
+  config changes now need `docker compose restart prometheus`.
+- The remote-write receiver is **kept**: Tempo's metrics generator and
+  `make k6-tuning` write through it. Loki push and OTLP are the ingestion
+  paths themselves.
+- What makes the remaining three acceptable here is D2: 9090, 3100, 4317,
+  4318 and 8889 are published on loopback only, so the writer has to be on
+  this machine or on the Compose network already.
+
+**Do not copy these flags to a shared Prometheus or Loki.** Put
+authentication in front of push and remote-write, or turn them off.
+
+---
+
+### <a id="d15"></a>D15 — Logs reached Loki unredacted · **Medium** · **fixed**
+
+Found by the 2026-12-13 audit (M9). The collector deleted three exact
+span-attribute keys (`temporalPayloads`, `temporalWorkflowInput`,
+`temporalWorkflowResult`); logs had no equivalent; and Tempo accepted OTLP on
+4317 and 4318, so a sender could bypass the collector's redaction.
+
+- **Logs.** `loki.process` now redacts before it parses anything: bearer
+  tokens, `sk-…` API keys (Anthropic and OpenAI), `key=value` /
+  `"key": "value"` for `api_key`, `password`, `secret` and `token`, and email
+  addresses. Verified by running the real `loki.process` block in Alloy
+  v1.5.1 over sample lines: all four secret shapes and the email come out as
+  `<redacted>`; `input_tokens=812 max_tokens: 1000` and level extraction are
+  untouched.
+- **Spans.** The three exact keys stay and a case-insensitive pattern is
+  added (`payload|prompt|completion|messages|secret|passw|authorization|
+  bearer|cookie|api_key|access_token|…`). It deliberately does not match a
+  bare `token`, which would delete `gen_ai.usage.input_tokens`. Checked with
+  Go's `regexp` (the engine the processor uses) against 19 real keys: every
+  secret-shaped key is deleted; workflow/run/activity IDs, `service.name`,
+  `error.type` and the token counts survive. `otelcol validate` passes.
+- **Tempo** listens for OTLP gRPC only (the collector's exporter); the unused
+  HTTP receiver is gone.
+
+Pattern redaction is a net, not a guarantee. The control is not logging
+secrets in the first place.
+
+---
+
 ### Low-severity findings
 
 <a id="d7"></a>**D7 — Missing HTTP server timeouts · fixed.** `demo/app/api.go` and
@@ -794,7 +848,7 @@ Ordered by consequence, not effort.
 - [ ] Make `external_id` required on the export sink (P5).
 - [ ] Narrow the Nexus callback allow-list and disable insecure callbacks (D11).
 - [x] Move builders to Go 1.26 and bump `x/net`/`grpc` (P8). Done 2026-10-16; 0 reachable. Re-scan on every base-image move.
-- [ ] Decide your redaction policy for **logs** before shipping them to Loki. The collector redacts span payloads; nothing redacts log lines (D4).
+- [ ] Decide your redaction policy for **logs** before shipping them to Loki. The demo's Alloy pipeline redacts known secret shapes (D15); that is a net, not a policy.
 
 ---
 

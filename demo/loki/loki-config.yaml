@@ -1,9 +1,14 @@
 # Single-binary Loki, filesystem storage. Demo shape.
 #
 # NOT production: no replication, no object store, no retention enforcement
-# beyond the compactor below, and no volume mount in compose — `deploy.sh
-# --clean` erases logs exactly as it erases metrics. Production wants S3/GCS
-# and a real retention policy.
+# beyond the compactor below. Logs live in the loki-data volume, so they survive
+# `make down` and are erased by `make reset` / `deploy.sh --clean`, exactly like
+# metrics. Production wants S3/GCS and a real retention policy.
+#
+# auth_enabled: false means no tenant and no auth on push or query: anything
+# that reaches :3100 can write forged lines or read every one (audit M8). Safe
+# here only because 3100 is published on loopback and Alloy redacts secrets
+# before pushing (alloy/config.alloy). A shared Loki needs auth in front of it.
 auth_enabled: false
 
 server:

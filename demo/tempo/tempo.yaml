@@ -3,14 +3,16 @@ server:
   http_listen_port: 3200
   log_level: warn
 
+# gRPC only, and only for the collector (otel/collector.yaml exports to
+# tempo:4317). The HTTP receiver had no sender. Anything sending straight here
+# would skip the collector's payload redaction (audit M9), so applications send
+# to the collector, never to Tempo. Tempo publishes no OTLP port on the host.
 distributor:
   receivers:
     otlp:
       protocols:
         grpc:
           endpoint: 0.0.0.0:4317
-        http:
-          endpoint: 0.0.0.0:4318
 
 ingester:
   max_block_duration: 5m

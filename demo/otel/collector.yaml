@@ -71,6 +71,13 @@ processors:
   # Temporal payloads can carry customer data, and a span attribute is an easy
   # way for it to leak into a system with weaker access controls than the
   # Workflow history it came from. Redact at the boundary, not in every app.
+  #
+  # The three exact keys are what the Temporal SDK interceptors use today. The
+  # pattern catches the same data under names nobody has written yet (audit M9):
+  # an exact-key denylist fails open the day an SDK or a new interceptor renames
+  # an attribute. Unanchored, case-insensitive. It deliberately does NOT match a
+  # bare "token": that would delete gen_ai.usage.input_tokens/output_tokens,
+  # which are counts, not secrets.
   attributes/redact:
     actions:
       - key: temporalPayloads
@@ -78,6 +85,8 @@ processors:
       - key: temporalWorkflowInput
         action: delete
       - key: temporalWorkflowResult
+        action: delete
+      - pattern: (?i)(payload|workflowinput|workflowresult|prompt|completion|messages|system_instructions|secret|passw|authorization|bearer|cookie|api[_.-]?key|access[_.-]?token|refresh[_.-]?token|session[_.-]?token)
         action: delete
 
   batch:

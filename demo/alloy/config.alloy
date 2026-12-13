@@ -60,6 +60,34 @@ loki.source.docker "containers" {
 // plain text with a leading level word. Handle both, and keep `level` bounded
 // to the usual few values.
 loki.process "temporal" {
+  // REDACT FIRST, before anything parses the line (audit M9). The collector
+  // strips payloads from spans; nothing did the same for logs, and a log line
+  // is the easiest place for a key or a customer address to leak: an SDK
+  // error that echoes a request, a debug print of a config. Loki is readable
+  // by every Grafana Viewer (SECURITY.md D4), so these never reach it.
+  // Best effort, not a guarantee: patterns catch known shapes only. The real
+  // control is not logging secrets; this is the net under it.
+  stage.replace {
+    // Authorization headers and bearer tokens, in any case.
+    expression = "(?i)bearer\\s+([A-Za-z0-9._~+/=-]{8,})"
+    replace    = "<redacted>"
+  }
+  stage.replace {
+    // Anthropic (sk-ant-…) and OpenAI (sk-…, sk-proj-…) API keys.
+    expression = "\\b(sk-[A-Za-z0-9_-]{16,})"
+    replace    = "<redacted>"
+  }
+  stage.replace {
+    // key=value / "key": "value" for the usual secret-bearing names.
+    expression = "(?i)(?:api[_-]?key|password|passwd|secret|token)[\"']?\\s*[:=]\\s*[\"']?([^\\s\"',}]{4,})"
+    replace    = "<redacted>"
+  }
+  stage.replace {
+    // Email addresses.
+    expression = "([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})"
+    replace    = "<redacted-email>"
+  }
+
   // Temporal server logs are JSON with a lowercase "level".
   stage.json {
     expressions = {level = "level"}
