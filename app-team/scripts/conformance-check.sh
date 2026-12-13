@@ -21,6 +21,12 @@ if [ -z "$NAMESPACE" ] || [ -z "$TASK_QUEUE" ]; then
   echo "usage: NAMESPACE=<ns> TASK_QUEUE=<tq> [PROM=<url>] $0"
   exit 2
 fi
+# These two become label values inside PromQL string literals. A quote or
+# backslash would end the literal early, and the "configured" rules would then
+# match something else (audit L18). Temporal names fit this set.
+for v in "$NAMESPACE" "$TASK_QUEUE"; do
+  [[ "$v" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || { echo "refusing '$v': use letters, digits and . _ / -"; exit 2; }
+done
 
 PASS=0; FAIL=0; WARN=0
 ok()   { printf "  \033[32m PASS\033[0m  %s\n" "$1"; PASS=$((PASS+1)); }

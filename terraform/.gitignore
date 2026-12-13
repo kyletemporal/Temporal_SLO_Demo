@@ -3,6 +3,9 @@
 *.tfstate.*
 .terraform/
 # .terraform.lock.hcl is committed on purpose — see the root .gitignore.
+# ...for ROOTS. A module's providers are pinned by whoever calls it; the lock
+# that `terraform init` writes when CI runs a module's own tests is scratch.
+modules/*/.terraform.lock.hcl
 *.tfvars
 !*.tfvars.example
 # The environment-promotion pattern IS the two tfvars files — the whole point is

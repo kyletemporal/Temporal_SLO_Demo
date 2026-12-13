@@ -4,7 +4,12 @@ Risk assessment for this repository, written from a DevSecOps standpoint, plus
 the process for reporting a vulnerability.
 
 Assessed 2026-08-18 against commit `d5beedf` and the working tree on top of it.
-Scans are reproducible — see [Re-running the scans](#re-running-the-scans).
+Re-assessed 2026-12-13 by an external audit against `3936137` (73 findings);
+the fixes and the findings deliberately left open are recorded per entry below
+and summarised in [What the 2026-12-13 audit left open](#audit-open). Entries
+cite files and keys, not line numbers: line numbers in this file had gone stale
+within a month. Scans are reproducible — see
+[Re-running the scans](#5-re-running-the-scans).
 
 ---
 
@@ -60,16 +65,16 @@ is out of scope by design; it is single-tenant by construction.
 | [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | **Fixed** — read-only socket proxy on an internal network |
 | [D2](#d2) | **High** | `demo/` | 15 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | **Fixed** — loopback by default; `make up-lan` shares only Grafana (login) and the read-only Temporal UI |
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
-| [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
+| [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | **Switch** — `GRAFANA_ANONYMOUS`, on for loopback, forced off by `make up-lan`; boards read-only |
 | [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) were literals, so the documented override did nothing | **Fixed** — required variables, generated per checkout |
 | [D12](#d12) | **High** | `demo/app`, `demo/agent-python` | `/agent` let any caller choose provider, model, effort and an unbounded iteration count (denial of wallet) | **Fixed** — limits at the API, in `AgentWorkflow`, in `InvokeModel` and in the Python Activity |
 | [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
-| [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | **Partly fixed** — CA bundle added; TLS/credentials still open |
+| [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | **Fixed** — CA bundle; TLS, mTLS and API key from config; `kind: cloud` refused without them |
 | [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | **Fixed** — committed for every root; CI inits with `-lockfile=readonly` |
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
-| [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
+| [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | **Fixed** — required input; opting out needs `acknowledge_no_external_id`; principals validated |
 | [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
 | [P10](#p10) | **Medium** | CI | shellcheck and govulncheck could not fail the build; `tools/k6protoset` never scanned | **Fixed** |
 | [P11](#p11) | **Medium** | images, CI | No Dockerfile was linted, built or scanned in CI; all six images carried fixable HIGH/CRITICAL CVEs | **Fixed** — hadolint + Trivy gate per image; numeric non-root `USER` |
@@ -79,8 +84,25 @@ is out of scope by design; it is single-tenant by construction.
 | [D13](#d13) | **Medium** | `demo/lab` | Lab controller: `/downstream` could pin every slot; no Host check against DNS rebinding | **Fixed** |
 | [D9](#d9) | Low | `demo/` | OTLP export is plaintext (`insecure: true`) | Open, by design |
 | [D10](#d10) | Low | `demo/` | Images pinned by tag, not by digest | Open, deliberate |
-| [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | Open |
-| [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | Open |
+| [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | **Partly fixed** — TLS-only, multipart cleanup; logging, Object Lock, required KMS open |
+| [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | **Fixed** — NetworkPolicy enforced only with the VPC CNI policy agent |
+| [D14](#d14) | **Medium** | `demo/` | Unauthenticated write and control paths into Prometheus, Loki and the collector | **Partly fixed** — lifecycle API off; remote-write and Loki push kept, loopback-only |
+| [D15](#d15) | **Medium** | `demo/` | Logs reached Loki unredacted; span redaction was a three-key denylist; Tempo took OTLP directly | **Fixed** — log redaction in Alloy, pattern redaction in the collector, Tempo gRPC only |
+| [P12](#p12) | **Medium** | all clients | Temporal and OTLP clients had no TLS or API-key option; the monitor's `cloud` kind could not authenticate | **Fixed** for the agent, lab and monitor clients; `nsctl.sh` and the Go demo app remain plaintext-only |
+| [D16](#d16) | Low | `demo/app`, `demo/lab` | Raw Temporal, provider and decoder error text returned to anonymous callers | **Fixed** |
+| [D17](#d17) | Low | `demo/agent-python` | Tool-failure rate was a process-wide global set by each request | **Fixed** — per-run `ContextVar` |
+| [D18](#d18) | **Medium** | `demo/lab` | Lab controller: unbounded stream subscribers, report bodies, worker IDs and bursts; internal URL echoed to viewers; innerHTML sinks and no CSP | **Fixed** |
+| [P13](#p13) | Low | `monitor/` | Listened on all interfaces; Visibility quoting missed `\`; budget-derive spliced server names into YAML; config had no upper bounds | **Fixed** |
+| [P14](#p14) | **Medium** | `demo/agent-python`, `demo/lab/pyworker` | Python images resolved ~50 transitive packages fresh at every build, without hashes | **Fixed** — hash-pinned lock files, `--require-hashes --no-deps`, drift check in CI; Maven enforcer not added |
+| [P15](#p15) | **Medium** | `terraform/modules/self-serve-observability` | Tenant strings spliced into PromQL, LogQL and dashboard JSON; a team could target another team's namespace | **Fixed** — strict validation, `jsonencode()`, platform-owned `allowed_namespaces` |
+| [P16](#p16) | Low | `terraform/` | Rotation expiries unvalidated; team tfvars could grant account Admin; `http://` codec server accepted | **Fixed** |
+| [P17](#p17) | **Medium** | `aws/eks-selfhosted` | Frontend open to every pod, no NetworkPolicy, no PSA; /16 API allowlist; DB password in argv; root smoke-test Job; state bucket trusted if it existed | **Partly fixed** — opt-in NetworkPolicies, PSA baseline, /24 floor, hardened Jobs, bucket owner checks; no mTLS or authorizer |
+| [P18](#p18) | **Medium** | CI | Narrow secret regex only; checkout tokens persisted; no job timeouts; no IaC scanning; no SBOM | **Fixed** |
+| [D21](#d21) | Low | `demo/k6`, `demo/scripts` | k6 load test could send an API key in plaintext and drive any address; community dashboards cloned from upstream HEAD | **Fixed** |
+| [D22](#d22) | Low | `demo/`, `app-team/` | Make and env values spliced into shell, JSON and PromQL; `.env` sourced as a script | **Fixed** |
+| [D23](#d23) | Low | `demo/`, `monitor/` | Container hardening stopped at non-root; no `.dockerignore` where the build copies its whole context | **Fixed** for the nine services built here |
+| [D24](#d24) | Low | `demo/app`, `demo/agent-python` | Agent tools have no argument validation, per-tool authorization or approval (inert stubs today) | Documented — checklist before wiring real tools |
+| [D25](#d25) | Low | `demo/` | Prompts, tool arguments and results sit in plaintext Workflow history | Documented — use a payload codec for real data |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -221,7 +243,7 @@ depth.
 
 ---
 
-### <a id="d4"></a>D4 — Anonymous Grafana can query every datasource · **Medium** · demo-only
+### <a id="d4"></a>D4 — Anonymous Grafana can query every datasource · **Medium** · demo-only, now a switch
 
 `demo/docker-compose.yml` runs Grafana with `GF_AUTH_ANONYMOUS_ENABLED=true`,
 and this assessment's own session added `GF_USERS_VIEWERS_CAN_EDIT=true`.
@@ -235,25 +257,32 @@ it restores Explore — and Explore is a general-purpose query console.
 So an unauthenticated visitor can run arbitrary PromQL, LogQL and TraceQL. The
 consequence is not "they can see charts", it is:
 
-- **Loki holds raw log lines with no redaction.** `demo/alloy/config.alloy`
-  extracts a level and a service and ships the rest of the line verbatim. The
+- **Loki holds application log lines.** `demo/alloy/config.alloy` now redacts
+  known secret shapes and emails (D15), but ships the rest verbatim. The
   golden-signals board deliberately surfaces WorkflowIDs and RunIDs, because
   those are the only route from "something is stuck" to an execution. Anything
   the application logs is readable.
 - **Tempo holds spans.** Payload attributes *are* redacted at the collector
   (`demo/otel/collector.yaml`, `attributes/redact` drops `temporalPayloads`,
-  `temporalWorkflowInput`, `temporalWorkflowResult`) — a good control, and worth
-  noting that **logs have no equivalent**.
+  `temporalWorkflowInput`, `temporalWorkflowResult` and, since D15, any
+  secret-shaped key).
 
 Combined with D2 this means: reach the laptop, read the business identifiers.
 
-**Mitigation** — for anything beyond a local demo, turn anonymous off and let
-Explore follow from a real login:
+**What changed (2026-12-13 audit, M7).** Both flags are now one switch,
+`GRAFANA_ANONYMOUS` (default `true`). The audit asked for default-off; the
+default stays on because D2 now binds 3000 to loopback, so "anonymous" means
+"whoever is at this laptop", and turning it off by default would break every
+trace link for the person the demo is for. To turn both off:
 
-```yaml
-GF_AUTH_ANONYMOUS_ENABLED: "false"
-# GF_USERS_VIEWERS_CAN_EDIT is then unnecessary — logged-in Editors have Explore.
+```bash
+GRAFANA_ANONYMOUS=false make up       # or set it in demo/.env
 ```
+
+`make up-lan` forces both off whatever the variable says. The dashboard
+provider is now `allowUiUpdates: false` and `disableDeletion: true`: every
+board is generated, and nobody, admin included, can save over or delete one
+from the UI.
 
 `scripts/validate.sh` §9 checks the permission is present, so if you disable
 anonymous access that check will report the trace links as unreachable **for
@@ -434,9 +463,9 @@ answer where the version allows it. See `demo/docs/NEXUS.md`.
 
 ---
 
-### <a id="p1"></a>P1 — The monitor cannot talk to a secured cluster · **Medium**
+### <a id="p1"></a>P1 — The monitor cannot talk to a secured cluster · **Medium** · **fixed**
 
-`monitor/cmd/monitor/main.go:64`:
+The `client.Dial` call in `monitor/cmd/monitor/main.go` (as assessed):
 
 ```go
 c, err := client.Dial(client.Options{
@@ -465,8 +494,18 @@ same-network-only and say so in its runbook.
 **CA bundle: fixed** (audit M10). `monitor/Dockerfile` now installs
 `ca-certificates` and builds with the same `-mod=readonly -trimpath` flags as
 `demo/app`. Verified: `/etc/ssl/certs/ca-certificates.crt` present in the
-image, process runs as uid 10001. The TLS and credential options are still
-open.
+image, process runs as uid 10001.
+
+**TLS and credentials: fixed** (audit M5, 2026-12-13). `deployment.tls` (CA
+file, client cert and key, server name) and `deployment.api_key_env`
+configure the Temporal client. The config holds the environment variable's
+**name**, never the key. Validation refuses `kind: cloud` without TLS and a
+credential, an API key over plaintext, and TLS file settings that would be
+ignored because `tls.enabled` is off. `InsecureSkipVerify` is never set; a
+private CA goes in `ca_file`. Plaintext stays the default for a local
+self-hosted cluster, and the first log line names the transport in use.
+budget-derive takes the same settings as flags. The TLS paths are covered by
+unit tests only: nothing here runs a TLS Frontend to dial.
 
 ---
 
@@ -513,7 +552,7 @@ environment, which in practice is where secrets land.
 Investigating this turned up a **pre-existing bug** rather than a leak. The two
 files at `terraform/patterns/01-environment-promotion/envs/{dev,prod}.tfvars`
 exist on disk but were **never committed** — `terraform/.gitignore` had been
-swallowing them. Meanwhile that pattern's `main.tf:11` tells you to run:
+swallowing them. Meanwhile the header comment of that pattern's `main.tf` tells you to run:
 
 ```
 terraform apply -var-file=envs/prod.tfvars
@@ -550,7 +589,7 @@ configurations with a personal account that also has read access to the bucket.
 
 ---
 
-### <a id="p5"></a>P5 — Confused-deputy protection is opt-out · **Medium**
+### <a id="p5"></a>P5 — Confused-deputy protection is opt-out · **Medium** · **fixed** (opt-out is explicit)
 
 `aws/terraform/export-sink/main.tf` adds the `sts:ExternalId` condition only
 when `var.external_id != null`, and the variable has no default. The
@@ -567,6 +606,18 @@ bucket, KMS grants conditional. This is the one gap.
 
 **Fix** — make `external_id` required (drop the null default), or add a
 `precondition` that fails the plan when it is unset.
+
+**Done (2026-12-13 audit, M19), with one deviation.** `external_id` is now a
+required input with no default and must match AWS's ExternalId format. Opting
+out means `external_id = null` **and** `acknowledge_no_external_id = true`,
+which shows up in review. Principals must be IAM role ARNs: `*` and account
+roots are refused at plan. The audit asked for a mandatory value of at least
+16 characters. That was not done because Temporal's export-sink API has no
+ExternalId field (checked with `terraform providers schema -json`: the `s3`
+block is `aws_account_id`, `bucket_name`, `kms_arn`, `region`, `role_name`).
+The value has to come from Temporal's CloudFormation trust policy, so a
+guessed one would make every AssumeRole fail and stop export silently.
+`tests/sink.tftest.hcl` pins all of this, and CI runs it.
 
 ---
 
@@ -715,6 +766,84 @@ have not been re-measured on 1.38.0.
 
 ---
 
+### <a id="d14"></a>D14 — Unauthenticated writes into the telemetry stores · **Medium** · partly fixed
+
+Found by the 2026-12-13 audit (M8). The repo's subject is SLOs, and every
+store an SLO is computed from accepted unauthenticated writes: Prometheus ran
+with `--web.enable-lifecycle` (`POST /-/quit`, `/-/reload`) and
+`--web.enable-remote-write-receiver` (anyone can write a series, including a
+fake SLI); Loki runs with `auth_enabled: false`; the collector accepts any
+OTLP.
+
+- `--web.enable-lifecycle` is **removed**. Nothing in the demo called it;
+  config changes now need `docker compose restart prometheus`.
+- The remote-write receiver is **kept**: Tempo's metrics generator and
+  `make k6-tuning` write through it. Loki push and OTLP are the ingestion
+  paths themselves.
+- What makes the remaining three acceptable here is D2: 9090, 3100, 4317,
+  4318 and 8889 are published on loopback only, so the writer has to be on
+  this machine or on the Compose network already.
+
+**Do not copy these flags to a shared Prometheus or Loki.** Put
+authentication in front of push and remote-write, or turn them off.
+
+---
+
+### <a id="d15"></a>D15 — Logs reached Loki unredacted · **Medium** · **fixed**
+
+Found by the 2026-12-13 audit (M9). The collector deleted three exact
+span-attribute keys (`temporalPayloads`, `temporalWorkflowInput`,
+`temporalWorkflowResult`); logs had no equivalent; and Tempo accepted OTLP on
+4317 and 4318, so a sender could bypass the collector's redaction.
+
+- **Logs.** `loki.process` now redacts before it parses anything: bearer
+  tokens, `sk-…` API keys (Anthropic and OpenAI), `key=value` /
+  `"key": "value"` for `api_key`, `password`, `secret` and `token`, and email
+  addresses. Verified by running the real `loki.process` block in Alloy
+  v1.5.1 over sample lines: all four secret shapes and the email come out as
+  `<redacted>`; `input_tokens=812 max_tokens: 1000` and level extraction are
+  untouched.
+- **Spans.** The three exact keys stay and a case-insensitive pattern is
+  added (`payload|prompt|completion|messages|secret|passw|authorization|
+  bearer|cookie|api_key|access_token|…`). It deliberately does not match a
+  bare `token`, which would delete `gen_ai.usage.input_tokens`. Checked with
+  Go's `regexp` (the engine the processor uses) against 19 real keys: every
+  secret-shaped key is deleted; workflow/run/activity IDs, `service.name`,
+  `error.type` and the token counts survive. `otelcol validate` passes.
+- **Tempo** listens for OTLP gRPC only (the collector's exporter); the unused
+  HTTP receiver is gone.
+
+Pattern redaction is a net, not a guarantee. The control is not logging
+secrets in the first place.
+
+---
+
+### <a id="p12"></a>P12 — Clients that could only speak plaintext · **Medium** · mostly fixed
+
+Found by the 2026-12-13 audit (M5). Every client here dialled Temporal with an
+address and nothing else. That is right for the Compose network (D9) and wrong
+for what people copy: pointing the Python agent at Temporal Cloud or an mTLS
+cluster meant editing code, and an `https://` OTLP endpoint was silently
+downgraded by a hard-coded `insecure=True`.
+
+**Python agent Worker** (`demo/agent-python/worker.py`): `TEMPORAL_API_KEY`,
+`TEMPORAL_TLS`, `TEMPORAL_TLS_CA`, `TEMPORAL_TLS_CERT`/`_KEY`,
+`TEMPORAL_TLS_SERVER_NAME`. An API key turns TLS on; an API key with
+`TEMPORAL_TLS=false` is **refused at start-up**, not warned about. OTLP is
+plaintext only for an `http://` endpoint. `test_runtime.py` covers the six
+cases in the image.
+
+**Lab Python Worker** (`demo/lab/pyworker`): the same variables and the same
+refusal, in `labsettings.py`, with dependency-free tests run in CI.
+**Lab Java Worker**: warns at start-up when it dials a non-local address in
+plaintext. The Go lab controller and Worker stay plaintext-only; they exist to
+talk to the Compose Frontend.
+
+Plaintext is still the default everywhere, because the Compose Frontend is
+plaintext.
+
+---
+
 ### Low-severity findings
 
 <a id="d7"></a>**D7 — Missing HTTP server timeouts · fixed.** `demo/app/api.go` and
@@ -751,8 +880,8 @@ and returns 421 otherwise. It also defaults to listening on `127.0.0.1`
 (`LISTEN_ADDR`); Compose sets `:8095` because the Workers reach it over the
 Compose network. Still unauthenticated: anyone on this host can drive it.
 
-<a id="d9"></a>**D9 — Plaintext OTLP.** `demo/otel/collector.yaml:90` sets
-`tls.insecure: true` for the Tempo exporter. Compose-network-internal, so
+<a id="d9"></a>**D9 — Plaintext OTLP.** `demo/otel/collector.yaml` sets
+`exporters.otlp/tempo.tls.insecure: true`. Compose-network-internal, so
 demo-appropriate. Enable TLS when the collector and backend are on different
 hosts.
 
@@ -764,17 +893,348 @@ for the lab. CI now scans every built image on each push (P11), which is the
 scanner that tells you when a tag has moved under you. Dependabot (`docker`)
 proposes base-image bumps.
 
-<a id="p6"></a>**P6 — S3 controls not fully closed.** `aws/terraform/export-sink`
-has no bucket policy denying `aws:SecureTransport: false`, and no server access
-logging. Both are standard CIS controls for a bucket holding audit data.
+<a id="p6"></a>**P6 — S3 controls not fully closed · partly fixed.** `aws/terraform/export-sink`
+had no bucket policy denying `aws:SecureTransport: false`, and no server access
+logging. Both are standard CIS controls for a bucket holding audit data. The
+bucket now has a `Deny` on non-TLS requests, merged into the existing policy,
+and aborts multipart uploads left unfinished for seven days (audit L33). Those
+uploads are otherwise invisible and billed forever. **Still open by
+decision:** a required KMS key, Object Lock (immutability of the audit
+record) and server-access logging. Each needs a cost or retention decision.
 
-<a id="p7"></a>**P7 — Kubernetes hardening gaps.** `aws/k8s/worker/worker-deployment.yaml`
+<a id="p7"></a>**P7 — Kubernetes hardening gaps · fixed.** `aws/k8s/worker/worker-deployment.yaml`
 sets `runAsNonRoot`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem`
 and `drop: ["ALL"]` — good. Missing: `seccompProfile: {type: RuntimeDefault}`,
 any NetworkPolicy restricting egress to Temporal and the collector, and a
 writable `emptyDir` at `/tmp` (with `readOnlyRootFilesystem: true`, a Go process
 that needs scratch space will fail at runtime, and the tempting "fix" is to
 remove the read-only flag).
+
+**Fixed (2026-12-13 audit, L25).** The Worker manifest now sets the
+`RuntimeDefault` seccomp profile, mounts no Kubernetes API token, and gives the
+read-only root filesystem a writable `/tmp` emptyDir. `networkpolicy.yaml`
+admits only Prometheus on the metrics port. Egress is limited to DNS,
+Temporal, the AWS APIs and the telemetry backends. Like every NetworkPolicy
+on EKS, it is enforced only when VPC CNI's policy agent is on. The API key is
+still an environment variable (see P12).
+
+<a id="d16"></a>**D16 — Raw error text to anonymous callers · fixed.** With
+`wait:true`, `/orders` and `/agent` returned `err.Error()` from `run.Get`: the
+whole failure chain, including provider error bodies (request ids, org and
+model names) and Temporal addresses (audit L3). They now return a class
+(`workflow failed: <ApplicationError type>`, `workflow timed out`, …) and the
+Workflow ID; the detail is logged server-side under that ID.
+`public_errors_test.go` asserts that a secret-shaped failure never reaches the
+body, through the real handler. Reverting the change fails it.
+
+<a id="d17"></a>**D17 — Per-process chaos knob · fixed.** The LangChain
+Activity assigned a module global `_fail_tool_rate` on entry, so with 50
+concurrent Activities the last starter set the failure rate for every run in
+flight (audit L10). It is a `ContextVar` now; LangChain copies the context
+into the thread that runs a sync tool. Measured in the image: a chaos run at
+rate 1.0 and a concurrent clean run failed 50/50 and 0/50. The knob was
+already gated on `CHAOS_ENABLED=1` (D12).
+
+**Request-controlled model label · already closed by D12.** The audit's L11
+(a caller-chosen model string minting a metric series per request) cannot
+happen since D12: both entry points refuse a provider outside
+`anthropic`/`openai` and a model outside the allow-list before anything is
+recorded, and the Go side labels a refused model `not_allowed`.
+
+<a id="d18"></a>**D18 — Lab controller resource bounds and browser headers · fixed.**
+Audit L4, L5, L13 and the lab part of L3. The controller is unauthenticated
+and loopback-only (D13); these bound what one local caller or a bad Worker can
+make it do.
+
+- `/api/stream` allows 16 subscribers, then 503 with `Retry-After`. Each one
+  costs a full history marshal per tick.
+- `/api/report` takes at most 64 KiB, a validated `workerId`, and 32 Workers
+  per lane. Expired seats are reclaimed, so a restarted Worker is never
+  locked out.
+- `/api/burst` allows one burst in flight per lane, then 429. Concurrent
+  calls used to multiply the 2000-start clamp, and the idle auto-pause
+  (added after a lane filled the disk) stops only the rate loop.
+- The public snapshot says "server metrics unavailable" instead of the raw
+  Prometheus error, which carried its internal URL. The detail is logged once
+  when the failure starts and once when it clears. Malformed bodies get a
+  fixed message.
+- The UI inserts preset titles and diagnosis lines as text, not HTML. Every
+  response carries a CSP whose `script-src` is the SHA-256 of the page's
+  inline script, computed from the embedded file at start-up so it cannot
+  drift. It also sends `nosniff`, `no-referrer` and `X-Frame-Options: DENY`.
+  `style-src` keeps `'unsafe-inline'` for `style=""` attributes; CSS cannot
+  run code.
+
+Verified on an isolated network with 300 Python and 20 Java Workflows, all
+completed. A second burst got 429, a bad `workerId` 400, a 100 KiB report
+413, and the stream carried no `prometheus:9090`. **Not verified in a real
+browser:** a unit test proves the served hash matches the page's script, but
+nobody has loaded the page under the policy.
+
+<a id="d19"></a>**D19 — Java tuning flag ceilings · fixed.** The flag
+accepted any positive value (audit L12). Each busy slot and Workflow thread
+is a platform thread with about 1 MB of stack outside the heap, so one typo in
+a ConfigMap OOM-killed the pod into a crash loop. Now more than 64 pollers,
+2000 slots or 5000 Workflow threads is a validation error. `TuningFlagTest`
+has 12 tests, run in the image build.
+
+<a id="d20"></a>**D20 — Python lab Worker settings · fixed.** `CONTROLLER_URL`
+must be http or https, with host and port only, and `LANE` must match
+`^[a-z0-9-]{1,32}$` (audit I4). Before, `urlopen` would follow `file:`, and a
+newline in `LANE` went straight into a raw HTTP request line. Both are
+operator-set, so this guards against a bad deploy, not a remote attacker.
+
+<a id="p13"></a>**P13 — Monitor exposure and input handling · fixed.** Audit
+L6–L9.
+
+- **Listen address.** `/metrics` is unauthenticated and names every
+  workflow type, task queue, budget and compliance figure. The `-listen`
+  default is now `127.0.0.1:9111`, so a container must opt in to all
+  interfaces. Compose already passes `-listen=:9111` and publishes on
+  loopback.
+- **Visibility quoting.** `quote()` escaped `'` but not `\`, so a value
+  ending in `\` escaped its own closing quote. It now escapes both, with
+  tests for `a\` and `a\'b`. Config also restricts workflow type and task
+  queue names to `^[A-Za-z0-9_.:/-]{1,255}$`. The queries are count-only, so
+  the effect was a miscount or a query error, not data access.
+- **budget-derive.** Workflow type names come from the server, so whoever
+  can start a Workflow chooses one. They were written with `Fprintf("%s")`,
+  so a newline, `#` or `: ` could add keys to the generated config. Every
+  value is now a marshalled YAML scalar, and names the config would reject
+  are dropped with a warning. A round-trip test pins it.
+- **Bounds.** At most 8 buckets, with values 1–100; budget and `slo_window`
+  at most 366 days. A duration that overflows int64 nanoseconds (e.g.
+  `99999999999w`) is rejected at parse time instead of wrapping.
+
+Reverting the quoting or the YAML marshalling fails the new tests. The demo
+config still loads.
+
+<a id="p14"></a>**P14 — Python dependencies without hashes · fixed (Python).** Audit
+M14. `requirements.txt` pinned 8 direct packages. LangChain pulled about 50
+more, resolved fresh at every build, so two builds a month apart could differ
+and a compromised release of any of them would install silently. Both
+Python images now install a `requirements.lock` generated by
+`uv pip compile --universal --generate-hashes`, with `pip install
+--require-hashes --no-deps`. The agent lock has 60 pins and 1460 hashes; the
+lab Worker's has 5 pins and 22. Verified on the host: each lock installs with
+hashes required for both `x86_64` and `aarch64` manylinux targets on Python
+3.12. CI's parity job installs the same locks, and the hygiene job fails if a
+pin in `requirements.txt` and its lock disagree (tested both ways).
+**Not done:** `maven-enforcer-plugin` and checksum policy for the Java lab
+Worker. Its build could not be re-run to prove them (the Docker VM disk was
+full), and a Maven change that is not built is not a fix. Not verified: the
+two Python images were not rebuilt with the lock, for the same reason.
+
+<a id="p15"></a>**P15 — Self-serve module injection · fixed.** Audit M21.
+`team_name`, `namespace` and `task_queues` are spliced into PromQL, LogQL and
+the dashboard JSON. A quote or backslash broke out of the matcher, and a task
+queue of `.*` widened the alerts to every queue on the platform. All three
+are now validated against strict character sets. A platform-owned
+`allowed_namespaces` list bounds which namespace a team's dashboard and
+alerts may read, and a precondition refuses any other. **Breaking:** callers
+must now pass `allowed_namespaces`; `examples/04-self-serve` does. The
+dashboard's backslash escaping was also wrong and now uses `jsonencode()`. A
+`terraform test` pins the rendered matcher and every refusal; restoring the
+old escaping fails it.
+
+<a id="p16"></a>**P16 — Terraform input validation · fixed.** Audit L28, L30, I8.
+- **Credential rotation** (`patterns/03`): an expiry must be RFC3339, in the
+  future, at most `max_key_lifetime_days` (default 90) away, and different
+  from the other slot. Identical expiries would retire both keys at once.
+  The clock checks are preconditions against `plantimestamp()`, so an
+  expired slot fails the next plan, which is the prompt to rotate.
+- **team-onboarding**: account Admin now needs `allow_admin = true` from the
+  platform. The new test also exposed a pre-existing bug: an Admin member
+  never planned, because the module always sent namespace permissions and
+  the provider refuses them for an Admin. Fixed.
+- **namespace**: an `http://` codec server is refused, because the UI sends
+  decoded payloads (and optionally session credentials) to it. A namespace
+  with no authentication method is refused. API keys plus mTLS together need
+  `allow_dual_auth = true`.
+
+<a id="p17"></a>**P17 — Self-hosted EKS hardening · partly fixed.** Audit M18 (partly),
+L21, L22, L24, L32, L34. None of this has run on a real cluster; every check
+below is offline.
+
+- **NetworkPolicies, opt-in** (M18): set `NETWORK_POLICIES=1` and
+  `enable_network_policy = true` in Terraform. Then only pods in namespaces
+  labelled `temporal-selfhosted/client=true` reach the frontend, and
+  Prometheus reaches only the metrics ports. Both default off: VPC CNI
+  enforces nothing without its policy agent, and a policy applied without it
+  looks like protection and is not. **Still open:** frontend mTLS and an
+  authorizer. Any pod in a labelled namespace has full access.
+- **Pod Security** (L24): `temporal` enforces `baseline` and warns and audits
+  at `restricted`. `monitoring` is warn and audit only, because
+  node-exporter needs host access.
+- **DB bootstrap Job** (L22): the app password is read with `\getenv`, not
+  passed on psql's command line where `/proc/<pid>/cmdline` showed it. The
+  Job refuses to run if the password is unset. It runs with no SA token, no
+  escalation, no capabilities, RuntimeDefault seccomp and a read-only root.
+  Tested against a throwaway Postgres: idempotent, refuses an unset or short
+  password, and never stores the variable name as the password.
+- **Smoke-test Job** (L21): the same pod hardening, installing into an
+  emptyDir as a non-root user. It still installs the SDK from PyPI at run
+  time; baking a hash-pinned image is the full fix. The pin moved to
+  temporalio 1.38.0 (P11).
+- **EKS API allowlist** (L34): nothing wider than a /24. Control-plane log
+  types and KMS envelope encryption of Secrets are now explicit, not
+  inherited from module defaults. **Breaking:** a wider `EXTRA_ADMIN_CIDRS`
+  is refused.
+- **CloudShell state bucket** (L32): every call passes
+  `--expected-bucket-owner`. Public-access block and versioning are
+  re-applied on every run. A TLS-only policy is added unless the bucket
+  already has a policy, in which case the script warns rather than
+  overwrite it.
+
+Checks: kubeconform v0.8.0 `-strict` (11/11 manifests, including the rendered
+Jobs), `terraform test` (EKS 7/7, with a /16 negative case), and shellcheck
+0.11.0. The cloudshell.sh bucket logic was exercised with a stubbed `aws`.
+
+<a id="p18"></a>**P18 — CI gaps · fixed.** Audit L16, L17, L35, M16 (SBOM).
+- **Secrets in history** (L16). A `secrets` job runs gitleaks v8.30.1
+  (pinned by digest) over every commit with `fetch-depth: 0`. The hygiene
+  regex knew five patterns. Run locally first: 80 commits, no leaks. The
+  only working-tree hits were the ignored, generated `demo/.env` and a
+  downloaded module cache. `.gitignore` now covers key and credential
+  files (`*.pem`, `*.key`, `*.p12`, `kubeconfig*`, `id_rsa*`, `.netrc`, …);
+  `git ls-files -ci` confirms no tracked file is newly ignored. **Also
+  do:** enable GitHub secret scanning and push protection on the repository
+  (a setting, not a file).
+- **Tokens and timeouts** (L17). Every `actions/checkout` sets
+  `persist-credentials: false`, so the job token is not left in
+  `.git/config` for later steps. No job pushes or fetches. Every job has a
+  `timeout-minutes`.
+- **IaC scanning** (L35). An `iac` job runs `trivy config` (HIGH/CRITICAL,
+  blocking) over Terraform, Kubernetes, Dockerfiles and Compose, plus
+  kubeconform `-strict`. It found two, both deliberate in the upstream EKS
+  module (public endpoint restricted to `admin_cidrs`; node NAT egress).
+  They are accepted in `.trivyignore.yaml` with reasons and an expiry of
+  2027-06-13, after which the build goes red until someone re-justifies
+  them. Verified: exit 0 with the file, exit 1 without.
+- **SBOM** (M16). The `images` job writes a CycloneDX SBOM per image from
+  the same tarball Trivy scanned and uploads it as an artifact for 30 days.
+  Checked on the `demo/app` image: CycloneDX 1.7, 85 components. Images are
+  not published, so there is nothing to sign yet; cosign belongs with a
+  publish step if one is ever added.
+
+<a id="d21"></a>**D21 — Load-test target guard; pinned community dashboards · fixed.**
+Audit L19, L20.
+- `demo/k6/worker-tuning/worker-tuning.js` refuses `TEMPORAL_API_KEY` with
+  `TEMPORAL_TLS=false`. Anything but localhost, `temporal` or
+  `host.docker.internal` also needs `CONFIRM_TARGET` set to the same
+  address, so a stale `TEMPORAL_ADDRESS` in a shell cannot load-test
+  production. Checked with `k6 inspect --include-system-env-vars`: both
+  refusals fire, and `temporal:7233` (what `make k6-tuning` uses) and a
+  confirmed remote both pass.
+- `scripts/fetch-community-dashboards.sh` fetches temporalio/dashboards at
+  a pinned commit (`4994df2`, master 2026-08-14), not HEAD, and prints it.
+  A branch or tag is refused without `ALLOW_MUTABLE_REF=1`.
+  `normalize_dashboard.py` refuses a dashboard with a non-core panel type or
+  `<script`/`javascript:`/`<iframe`/inline handlers. Upstream at the pin uses
+  only row, graph, text and timeseries, and none of the markers. Tested: a
+  plugin panel and a script payload are refused (exit 4); the real fetch
+  writes the same two dashboards as before.
+
+<a id="d22"></a>**D22 — Values spliced into shell, JSON and PromQL · fixed.** Audit
+L18. These are operator inputs, so this is a footgun rather than a remote
+hole, but they are the documented interface.
+- **Makefile.** `ns-create`, `ns-delete`, `chaos-poller-flood`, `agent`,
+  `agent-demo` and `agent-runaway` take values through target-specific
+  `export`, as `"$$VAR"`, never as `"$(VAR)"`, which the shell re-parses.
+  JSON bodies are built with `json.dumps`. Tested: a `NAME` containing
+  `"; touch …; "` arrives as data and runs nothing.
+- **`deploy.sh`** reads `.env` as `KEY=VALUE` data instead of sourcing it.
+  Tested: `$(…)`, backticks and a bare command line in `.env` stay literal
+  or are skipped. The real generated `.env` loads both 32-character secrets.
+- **`scale-benchmark.sh`**: `DURATION`, `WARMUP`, `RATE` and `WORKERS` must
+  be numbers. `$(( ))` evaluates array subscripts, so `DURATION='a[$(id)]m'`
+  would have run `id`.
+- **`app-team/scripts/configure.sh` and `conformance-check.sh`**: namespace
+  and task queue must match `^[A-Za-z0-9._/-]{1,255}$` before they become
+  PromQL label literals. Tested: `ns"} or vector(1) #` and `q\` are refused.
+`tctl.sh` already quoted with `printf %q`, and `configure.sh` already passed
+values via the environment; both are unchanged.
+
+<a id="d23"></a>**D23 — Container hardening beyond non-root · fixed.** Audit L14.
+The nine Compose services built from this repo share an `x-hardened` anchor:
+`no-new-privileges`, `cap_drop: [ALL]` and `pids_limit: 4096`. The Java lab
+Worker gets 8192, because Docker counts threads and that Worker's thread
+ceiling is 5000 + 2000 (D19). The six Go services also get
+`read_only: true` with a 64 MiB `/tmp` tmpfs. Python and Java stay writable,
+because the JVM writes hsperfdata and the Python core may unpack to `/tmp`.
+Third-party images are left alone: several need CHOWN or SETUID at start-up.
+`monitor/.dockerignore` keeps `.env`, key files and local configs out of the
+build context, since that Dockerfile does `COPY . .`. **Verified** by
+running each service with the exact flags `docker compose config` resolves,
+against a dev server, using images from an earlier build (the Docker disk
+was full, so these were not rebuilt from this tree):
+- All six Go services stay up. An order completes, an agent run completes
+  in 3 iterations, the Go lab lane completes 20/20, and the monitor serves
+  65 samples.
+- The Python and Java lab Workers complete 20/20 each.
+- No `read-only file system`, `permission denied` or thread-creation errors
+  in any log.
+
+<a id="d24"></a>**D24 — Before you wire real tools into the agents · documented.**
+Audit L1. The three agent tools (`lookup_order`, `check_inventory`,
+`quote_shipping`, in Go and Python) are inert stubs that return constants, so
+nothing here is exploitable. The pattern is what people copy. Before a tool
+touches real data or changes state:
+1. Validate arguments against a schema with types, ranges and patterns
+   (`weight_kg` accepts negatives today) and reject, not coerce.
+2. Authorize each call against the **caller's** identity, passed through
+   the Workflow, never the model's say-so.
+3. Put a human approval step (a Signal or Update the Workflow waits on) in
+   front of anything that changes state.
+4. Cap the final answer's length, and treat it as untrusted output wherever
+   it is rendered.
+5. Delimit tool output when it goes back to the model, and treat user, tool
+   and web content as data. That is defence in depth only: it does not stop
+   prompt injection, and 1–3 are the controls.
+6. Keep `OPENAI_BASE_URL` operator-set; never let a request choose it
+   (SSRF).
+OWASP LLM01, LLM05, LLM06.
+
+<a id="d25"></a>**D25 — Workflow history holds prompts in plaintext ·
+documented.** Audit L2. Agent prompts, tool arguments and results are Activity
+inputs and outputs, so they are stored in Workflow history for the retention
+period and shown in the Temporal UI (read-only since D2, but readable). The
+OTel side carries only provider, model, tool name, outcome and error type.
+For real user data, add a payload codec (`converter.NewCodecDataConverter` in
+Go, `PayloadCodec` in Python) that encrypts payloads before they leave the
+Worker, and run a codec server for the UI. The demo stays plaintext so its
+histories can be read.
+
+---
+
+### <a id="audit-open"></a>What the 2026-12-13 audit left open
+
+Everything below was considered and deliberately not changed in code. Each
+has a reason; most need a decision, a cluster, or a repository setting rather
+than a file.
+
+| Audit id | What | Why not done here |
+|---|---|---|
+| M5 (rest) | TLS/API key for `nsctl.sh` and the Go demo app and lab clients | They talk only to the Compose or self-hosted Frontend this repo runs. The clients people copy (monitor, Python Workers, Java) are done (P1, P12) |
+| M11 | Digest-pinned Compose images; dated Karpenter AMI alias; cosign | Tags kept on purpose (D10), with Trivy in CI and Dependabot to move them. A dated AMI alias cannot be checked offline, and a wrong one stops node launches |
+| M14 (Java) | `maven-enforcer-plugin`, checksum policy | Needs a Java build to prove; the Docker disk was full |
+| M16 (rest) | Image signing and provenance | Nothing is published; SBOMs are generated (P18) |
+| M18 (rest) | Frontend mTLS and an authorizer on EKS | Needs a CA, cert distribution and a live cluster. Opt-in NetworkPolicies were added (P17) |
+| M20 | Remote encrypted backend for every example root | Forces cloud credentials onto `terraform init` for runnable examples; trade-off documented in `terraform/BEST-PRACTICES.md` (P4) |
+| M22 (setting) | GitHub Private Vulnerability Reporting | A repository setting; §6 routes to it. **Enable it** |
+| L16 (setting) | GitHub secret scanning and push protection | Repository settings. gitleaks runs in CI meanwhile (P18) |
+| L36 (setting) | Branch protection requiring review, CI and CodeQL | Repository setting; CODEOWNERS exists |
+| L23 | Pin the RDS CA bundle hash; `helm --verify` | AWS rotates the bundle (a pin breaks deploys); the charts ship no provenance files |
+| L25 | Worker API key as a mounted file | Application change, paired with M5 |
+| L26 | Customer-managed KMS keys and connection logging for RDS | Cost and key-ownership decisions; parameter changes need a reboot |
+| L27 | Rotation runbook for the app DB and Grafana passwords | Needs verifying on a cluster |
+| L29 | Split-ownership pattern reads all platform state | Pattern redesign (hand-off via SSM or Secrets Manager) |
+| L31 | Self-serve folder permissions default open; cluster-wide selectors | Requiring team IDs breaks the documented first apply; selector and RBAC changes need a cluster |
+| I2 | Chaos code behind a build tag | Gated at runtime by `CHAOS_ENABLED` (D12); a build-tag split is a larger refactor |
+| I3 | Java Prometheus endpoint binds all interfaces | Not published on the host; a pod needs it reachable for scraping |
+| I5 | `pip-audit`; dated price table | Trivy scans the installed Python packages in CI (P11) |
+| I9 | `-auto-approve` behind a typed prompt | Acceptable as is (typed name, final snapshot) |
+| M7 (default) | Anonymous Grafana default **on** | Deviation, explained in D4: loopback-only now, and off breaks every trace link |
 
 ---
 
@@ -788,13 +1248,13 @@ Ordered by consequence, not effort.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
 - [ ] Source the Grafana and Postgres passwords from a secret manager (D5). The demo generates them into `.env`; a shared host needs real secret storage.
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).
-- [ ] Add TLS + credentials to the monitor (P1). `ca-certificates` is now in its image.
+- [x] Add TLS + credentials to the monitor (P1). Configure `deployment.tls` and `deployment.api_key_env`.
 - [x] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
 - [ ] Encrypt and lock the Terraform state backend; restrict who can read it (P4).
-- [ ] Make `external_id` required on the export sink (P5).
+- [x] Make `external_id` required on the export sink (P5). Opting out is now explicit.
 - [ ] Narrow the Nexus callback allow-list and disable insecure callbacks (D11).
 - [x] Move builders to Go 1.26 and bump `x/net`/`grpc` (P8). Done 2026-10-16; 0 reachable. Re-scan on every base-image move.
-- [ ] Decide your redaction policy for **logs** before shipping them to Loki. The collector redacts span payloads; nothing redacts log lines (D4).
+- [ ] Decide your redaction policy for **logs** before shipping them to Loki. The demo's Alloy pipeline redacts known secret shapes (D15); that is a net, not a policy.
 
 ---
 
@@ -864,13 +1324,24 @@ This is a **community** repository. It is not a Temporal product, it is not
 supported by Temporal, and it carries no security SLA — see `LICENSE` and the
 statement in `README.md`.
 
-- **In this repository:** open a GitHub issue, or contact the maintainer
-  directly for anything you would not want in a public issue. Please include the
-  commit, the file and a reproduction.
-- **In Temporal itself** (Server, SDKs, Cloud): report to Temporal via
-  <https://temporal.io/security>, not here.
-- **In an upstream component** (Grafana, Loki, Tempo, Alloy, Pyroscope,
-  OpenTelemetry Collector, Postgres): report upstream. If it also needs a change
-  here — a version bump, a configuration default — an issue here is welcome.
+**In this repository — privately first.** Use GitHub's private reporting:
+the repository's **Security** tab → **Report a vulnerability**
+(`/security/advisories/new`). Do not put exploit details in a public issue.
+If that button is missing, open an issue that says only "security contact
+requested", and the maintainer will open a private advisory with you.
+
+- **What to send:** the commit, the file and key, and a reproduction.
+- **What to expect:** acknowledgement within 5 working days. A fix or a
+  documented decision (fixed, accepted, out of scope) within 90 days, after
+  which the advisory is published whether or not a fix exists. Credit is
+  given unless you ask otherwise.
+- **Supported:** `main` only. There are no releases or back-ports.
+
+**In Temporal itself** (Server, SDKs, Cloud): report to Temporal via
+<https://temporal.io/security>, not here.
+
+**In an upstream component** (Grafana, Loki, Tempo, Alloy, Pyroscope,
+OpenTelemetry Collector, Postgres): report upstream. If it also needs a change
+here — a version bump, a configuration default — an issue here is welcome.
 
 No bounty is offered. Findings will be acknowledged in the risk register above.

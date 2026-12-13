@@ -15,6 +15,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -24,7 +25,10 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"gopkg.in/yaml.v3"
 
+	"github.com/temporal-slo-demo/monitor/internal/config"
+	"github.com/temporal-slo-demo/monitor/internal/connect"
 	"github.com/temporal-slo-demo/monitor/internal/visibility"
 )
 
@@ -94,13 +98,41 @@ func main() {
 		multiple  = flag.Float64("budget-multiple", 3.0, "proposed budget as a multiple of observed p99")
 		pace      = flag.Duration("pace", 200*time.Millisecond, "delay between Visibility count queries")
 		typesCSV  = flag.String("types", "", "comma-separated workflow types; skips discovery (use on busy namespaces)")
+		// Same transport settings as the monitor's deployment section, so the
+		// tool can derive budgets on Cloud or a TLS cluster, and the config it
+		// writes already carries them.
+		tlsOn     = flag.Bool("tls", false, "connect with TLS (implied by -api-key-env and the -tls-* file flags)")
+		tlsCA     = flag.String("tls-ca", "", "CA bundle to verify the server (default: system roots)")
+		tlsCert   = flag.String("tls-cert", "", "client certificate for mTLS")
+		tlsKey    = flag.String("tls-key", "", "client key for mTLS")
+		tlsServer = flag.String("tls-server-name", "", "override the TLS server name")
+		apiKeyEnv = flag.String("api-key-env", "", "NAME of the env var holding a Temporal API key (never the key)")
 	)
 	flag.Parse()
+
+	if k := config.Kind(*kind); k != config.SelfHosted && k != config.Cloud {
+		fatal("-deployment-kind must be %q or %q, got %q", config.SelfHosted, config.Cloud, *kind)
+	}
+	dep := config.Deployment{
+		Kind: config.Kind(*kind), Namespace: *namespace, Address: *address,
+		TLS: config.TLS{
+			Enabled: *tlsOn || *tlsCA != "" || *tlsCert != "" || *tlsServer != "" || *apiKeyEnv != "",
+			CAFile:  *tlsCA, CertFile: *tlsCert, KeyFile: *tlsKey, ServerName: *tlsServer,
+		},
+		APIKeyEnv: *apiKeyEnv,
+	}
+	if err := dep.ValidateTransport(); err != nil {
+		fatal("%v", err)
+	}
+	opts, err := connect.Options(dep, os.Getenv)
+	if err != nil {
+		fatal("%v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	c, err := client.Dial(client.Options{HostPort: *address, Namespace: *namespace})
+	c, err := client.Dial(opts)
 	if err != nil {
 		fatal("connecting to Temporal at %s: %v", *address, err)
 	}
@@ -123,6 +155,7 @@ func main() {
 			fatal("discovering workflow types: %v", derr)
 		}
 	}
+	types = monitorable(types, os.Stderr)
 	if len(types) == 0 {
 		fatal("no closed workflow executions in the last %v — nothing to derive a budget from", *lookback)
 	}
@@ -196,7 +229,7 @@ func main() {
 	}
 
 	// ---- generated config --------------------------------------------------
-	if err := os.WriteFile(*out, []byte(render(rows, percentiles, *kind, *namespace, *address, *lookback, *multiple, now)), 0o644); err != nil {
+	if err := os.WriteFile(*out, []byte(render(rows, percentiles, dep, *lookback, *multiple, now)), 0o644); err != nil {
 		fatal("writing %s: %v", *out, err)
 	}
 	fmt.Printf("\nWrote %s\n", *out)
@@ -264,6 +297,37 @@ func discoverTypes(ctx context.Context, c client.Client, ns string, lookback tim
 	return out, nil
 }
 
+// monitorable drops type names the monitor's config would refuse, loudly.
+//
+// Type names come from the server, and anyone who can start a Workflow chooses
+// one. They used to go into the generated YAML through Fprintf("%s"), so a name
+// holding a newline, "#" or ": " could add keys to a config that a reviewer
+// skims and the monitor then loads (audit L8). Writing them would also only
+// produce a file that fails to load.
+func monitorable(types []string, warn io.Writer) []string {
+	out := types[:0:0]
+	for _, t := range types {
+		if config.NamePattern.MatchString(t) {
+			out = append(out, t)
+			continue
+		}
+		fmt.Fprintf(warn, "skipping workflow type %q: it does not match %s, so the monitor could not load it\n",
+			t, config.NamePattern)
+	}
+	return out
+}
+
+// scalar renders s as a YAML scalar, quoted and escaped whenever it needs to
+// be. Every value that reaches the generated file goes through this; only the
+// fixed template text and numbers are written raw.
+func scalar(s string) string {
+	b, err := yaml.Marshal(s)
+	if err != nil { // cannot happen for a string; fail closed if it ever does
+		return `""`
+	}
+	return strings.TrimSuffix(string(b), "\n")
+}
+
 // proposeBudget rounds up to something a human would actually write in a config
 // file. A budget of 4h13m47s invites bikeshedding; 5h does not.
 func proposeBudget(p99 time.Duration, multiple float64) time.Duration {
@@ -314,7 +378,7 @@ func short(d time.Duration) string {
 	}
 }
 
-func render(rows []row, percentiles []float64, kind, ns, addr string, lookback time.Duration, multiple float64, now time.Time) string {
+func render(rows []row, percentiles []float64, dep config.Deployment, lookback time.Duration, multiple float64, now time.Time) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `# GENERATED by budget-derive on %s
@@ -343,7 +407,26 @@ defaults:
   closed_over_budget_statuses: [Completed, Failed, Canceled, Terminated, TimedOut]
 
 workflow_types:
-`, now.Format(time.RFC3339), multiple, lookback, kind, ns, addr)
+`, now.Format(time.RFC3339), multiple, lookback, scalar(string(dep.Kind)), scalar(dep.Namespace), scalar(dep.Address))
+	if dep.TLS.Enabled {
+		// Inserted after stuck_detection by rewriting the anchor line, so the
+		// template above stays readable as the file it produces.
+		var t strings.Builder
+		t.WriteString("  tls:\n    enabled: true\n")
+		for _, kv := range [][2]string{{"ca_file", dep.TLS.CAFile}, {"cert_file", dep.TLS.CertFile},
+			{"key_file", dep.TLS.KeyFile}, {"server_name", dep.TLS.ServerName}} {
+			if kv[1] != "" {
+				fmt.Fprintf(&t, "    %s: %s\n", kv[0], scalar(kv[1]))
+			}
+		}
+		if dep.APIKeyEnv != "" {
+			fmt.Fprintf(&t, "  api_key_env: %s\n", scalar(dep.APIKeyEnv))
+		}
+		head := b.String()
+		anchor := "  stuck_detection: auto      # probes TemporalReportedProblems at startup\n"
+		b.Reset()
+		b.WriteString(strings.Replace(head, anchor, anchor+t.String(), 1))
+	}
 
 	for _, r := range rows {
 		p := map[float64]time.Duration{}
@@ -358,7 +441,7 @@ workflow_types:
 		}
 		budget := proposeBudget(p[0.99], multiple)
 
-		fmt.Fprintf(&b, "  - name: %s\n", r.name)
+		fmt.Fprintf(&b, "  - name: %s\n", scalar(r.name))
 		fmt.Fprintf(&b, "    task_queue: \"\"            # TODO: set if this type is confined to one queue\n")
 		fmt.Fprintf(&b, "    # observed over %v from %d closed executions:\n", lookback, r.total)
 		fmt.Fprintf(&b, "    #   p50   %s\n", short(p[0.50]))

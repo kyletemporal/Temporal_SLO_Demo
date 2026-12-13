@@ -88,10 +88,32 @@ run "rejects_internet_split_into_halves" {
   expect_failures = [var.admin_cidrs]
 }
 
+run "rejects_slash_16_admin_cidr" {
+  command = plan
+  variables {
+    admin_cidrs = ["198.51.0.0/16"]
+  }
+  expect_failures = [var.admin_cidrs]
+}
+
+run "accepts_slash_24_admin_cidr" {
+  command = plan
+  variables {
+    admin_cidrs = ["198.51.100.0/24"]
+  }
+}
+
 run "rejects_empty_admin_cidrs" {
   command = plan
   variables {
     admin_cidrs = []
   }
   expect_failures = [var.admin_cidrs]
+}
+
+run "plans_with_network_policy_enabled" {
+  command = plan
+  variables {
+    enable_network_policy = true
+  }
 }

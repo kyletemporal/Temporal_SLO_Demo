@@ -52,6 +52,17 @@ spec:
         prometheus.io/path: /metrics
     spec:
       serviceAccountName: temporal-worker
+      # The Worker never calls the Kubernetes API, so it gets no API token.
+      # IRSA is unaffected: the EKS pod-identity webhook mounts its own
+      # projected token (audience sts.amazonaws.com) as a separate volume.
+      automountServiceAccountToken: false
+
+      # Pod-level: the container runtime's default seccomp profile blocks
+      # syscalls a Worker never makes (kernel module loading, ptrace, ...).
+      # Without this the pod runs Unconfined on most EKS AMIs.
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
 
       # A Worker holding Activity slots needs to finish or fail them cleanly.
       # The default 30s kills long Activities mid-flight, which turns a rolling
@@ -140,6 +151,13 @@ spec:
             capabilities:
               drop: ["ALL"]
 
+          # readOnlyRootFilesystem needs somewhere writable for os.TempDir()
+          # and SDK scratch. Without it a Worker that touches /tmp fails at
+          # runtime, and the tempting "fix" is to drop the read-only flag.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+
       # Land on the Karpenter NodePool in ../karpenter/nodepool.yaml, which
       # taints its nodes workload=temporal-worker:NoSchedule.
       #
@@ -154,6 +172,11 @@ spec:
       # unsatisfiable nodeSelector leaves every Worker pod Pending, the task
       # queue goes unpolled, and nothing in Temporal reports an error — it just
       # stops making progress.
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+
       tolerations:
         - key: workload
           operator: Equal

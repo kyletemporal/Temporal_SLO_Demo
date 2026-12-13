@@ -181,22 +181,46 @@ aws_context() {
 }
 
 ensure_state_bucket() {
-  if aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
-    return
+  # --expected-bucket-owner on every call: the name is predictable
+  # (tfstate-<account>-<region>), so another account could create it first.
+  # Without the check, head-bucket would pass on a squatted bucket that grants
+  # this caller access, and the state — which holds the cluster's secrets —
+  # would be written into someone else's account.
+  local own=(--expected-bucket-owner "$ACCOUNT_ID")
+  if ! aws s3api head-bucket --bucket "$STATE_BUCKET" "${own[@]}" 2>/dev/null; then
+    say "creating state bucket s3://$STATE_BUCKET (versioned, encrypted, private, TLS-only)"
+    if [ "$AWS_REGION" = us-east-1 ]; then
+      aws s3api create-bucket --bucket "$STATE_BUCKET" >/dev/null
+    else
+      aws s3api create-bucket --bucket "$STATE_BUCKET" \
+        --create-bucket-configuration "LocationConstraint=$AWS_REGION" >/dev/null
+    fi
+    aws s3api put-bucket-encryption --bucket "$STATE_BUCKET" "${own[@]}" --server-side-encryption-configuration \
+      '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"},"BucketKeyEnabled":true}]}'
   fi
-  say "creating state bucket s3://$STATE_BUCKET (versioned, encrypted, private)"
-  if [ "$AWS_REGION" = us-east-1 ]; then
-    aws s3api create-bucket --bucket "$STATE_BUCKET" >/dev/null
-  else
-    aws s3api create-bucket --bucket "$STATE_BUCKET" \
-      --create-bucket-configuration "LocationConstraint=$AWS_REGION" >/dev/null
-  fi
-  aws s3api put-public-access-block --bucket "$STATE_BUCKET" --public-access-block-configuration \
+
+  # Re-asserted on EVERY run, not only at creation: an existing bucket used to
+  # return early with none of these checked. Each call only ever tightens —
+  # encryption is set at creation only, so a bucket someone moved to SSE-KMS
+  # is not downgraded back to SSE-S3.
+  aws s3api put-public-access-block --bucket "$STATE_BUCKET" "${own[@]}" --public-access-block-configuration \
     BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
   # Versioning is what makes a corrupted or clobbered state recoverable.
-  aws s3api put-bucket-versioning --bucket "$STATE_BUCKET" --versioning-configuration Status=Enabled
-  aws s3api put-bucket-encryption --bucket "$STATE_BUCKET" --server-side-encryption-configuration \
-    '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"},"BucketKeyEnabled":true}]}'
+  aws s3api put-bucket-versioning --bucket "$STATE_BUCKET" "${own[@]}" --versioning-configuration Status=Enabled
+
+  # Deny non-TLS access. Written only when the bucket has NO policy:
+  # put-bucket-policy replaces the whole document, and this bucket is shared by
+  # every environment, so an existing policy is checked, never overwritten.
+  local policy
+  if policy="$(aws s3api get-bucket-policy --bucket "$STATE_BUCKET" "${own[@]}" --query Policy --output text 2>/dev/null)"; then
+    case "$policy" in
+      *aws:SecureTransport*) ;;
+      *) warn "s3://$STATE_BUCKET has a bucket policy without an aws:SecureTransport deny; add one by hand" ;;
+    esac
+  else
+    aws s3api put-bucket-policy --bucket "$STATE_BUCKET" "${own[@]}" --policy \
+      "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"DenyInsecureTransport\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":[\"arn:aws:s3:::$STATE_BUCKET\",\"arn:aws:s3:::$STATE_BUCKET/*\"],\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}]}"
+  fi
 }
 
 # -----------------------------------------------------------------------------

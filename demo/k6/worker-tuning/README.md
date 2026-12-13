@@ -21,17 +21,17 @@ There are no extensions and no `npm install`.
 
 ```bash
 # Self-hosted / dev server (plaintext)
-TEMPORAL_ADDRESS=temporal.internal:7233 TEMPORAL_NAMESPACE=perf \
+TEMPORAL_ADDRESS=temporal.internal:7233 CONFIRM_TARGET=temporal.internal:7233 TEMPORAL_NAMESPACE=perf \
 TASK_QUEUE=payments WORKFLOW_TYPE=PaymentWorkflow INPUT_JSON='{"amount":1}' \
 k6 run worker-tuning.js
 
 # Temporal Cloud, API key
-TEMPORAL_ADDRESS=<region>.<cloud>.api.temporal.io:7233 TEMPORAL_NAMESPACE=<ns>.<acct> \
-TEMPORAL_API_KEY=$KEY TASK_QUEUE=... WORKFLOW_TYPE=... k6 run worker-tuning.js
+TEMPORAL_ADDRESS=<region>.<cloud>.api.temporal.io:7233 CONFIRM_TARGET=<same address> \
+TEMPORAL_NAMESPACE=<ns>.<acct> TEMPORAL_API_KEY=$KEY TASK_QUEUE=... WORKFLOW_TYPE=... k6 run worker-tuning.js
 
 # Temporal Cloud, mTLS
-TEMPORAL_ADDRESS=<ns>.<acct>.tmprl.cloud:7233 TEMPORAL_NAMESPACE=<ns>.<acct> \
-TEMPORAL_TLS_CERT=client.pem TEMPORAL_TLS_KEY=client.key ... k6 run worker-tuning.js
+TEMPORAL_ADDRESS=<ns>.<acct>.tmprl.cloud:7233 CONFIRM_TARGET=<same address> \
+TEMPORAL_NAMESPACE=<ns>.<acct> TEMPORAL_TLS_CERT=client.pem TEMPORAL_TLS_KEY=client.key ... k6 run worker-tuning.js
 ```
 
 In this repo, `make k6-tuning` runs it against the lab's Java Worker
@@ -41,6 +41,7 @@ In this repo, `make k6-tuning` runs it against the lab's Java Worker
 | Variable | Default | Notes |
 |---|---|---|
 | `TEMPORAL_ADDRESS` | `localhost:7233` | host:port of the frontend |
+| `CONFIRM_TARGET` | — | Must equal `TEMPORAL_ADDRESS` for anything but localhost, `temporal` or `host.docker.internal`. The script refuses to start otherwise, so a stale address in your shell cannot load-test production |
 | `TEMPORAL_NAMESPACE` | `lab` | Cloud: `<ns>.<account>` |
 | `TASK_QUEUE` / `WORKFLOW_TYPE` | `lab-java` / `LabWorkflow` | Your Worker must be polling this queue and registered for this type |
 | `INPUT_JSON` | lab input | One JSON argument, sent as `json/plain`. It must deserialize into your Workflow's parameter |
@@ -118,3 +119,6 @@ instead of producing numbers that look like results.
   `K6_PROMETHEUS_RW_SERVER_URL`), so step boundaries and Worker latency share a
   time axis. The counters for throttled and failed starts only exist after the
   first event; the dashboard handles that.
+
+An API key with `TEMPORAL_TLS=false` is refused at start-up: the key would
+cross the network in the clear on every call.

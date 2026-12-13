@@ -33,8 +33,18 @@ var ReportedProblemCauses = []string{
 }
 
 // quote escapes a value for use inside a single-quoted list-filter literal.
+//
+// Backslash as well as the quote. Escaping only the quote let a value ending
+// in a backslash render as 'Order\' — the closing quote became an escaped
+// character and the literal ran on into the next clause. One Replacer pass,
+// not two ReplaceAll calls: a second pass over the first's output would
+// re-escape the backslashes it had just added.
+// config.NamePattern rejects both characters in names at load time; this is
+// the layer that holds if a value ever arrives another way.
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
 func quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "\\'") + "'"
+	return "'" + quoteEscaper.Replace(s) + "'"
 }
 
 // Running counts every open execution of a type. This is the SLI denominator

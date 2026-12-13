@@ -22,8 +22,15 @@ provider "grafana" {
 module "payments_observability" {
   source = "../../modules/self-serve-observability"
 
-  team_name   = "payments"
-  namespace   = "payments-prod"
+  team_name = "payments"
+  namespace = "payments-prod"
+
+  # PLATFORM-OWNED LINE. The namespaces this team may read. The shared
+  # datasources hold every team's series, so this list is the tenancy
+  # boundary; keep it out of what a team PR may change (CODEOWNERS).
+  allowed_namespaces = ["payments-prod"]
+
+
   task_queues = ["payments-main", "payments-refunds"]
 
   # Go SDK. Set false for TypeScript, Python or .NET — it changes the metric

@@ -54,6 +54,21 @@ crash.log
 # The example itself stays tracked — it holds image version pins only.
 .env
 .env.*
+# Key material and credential files (audit L16). Nothing like this is tracked;
+# these stop the first one. Checked: no tracked file matches.
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+kubeconfig*
+*.kubeconfig
+id_rsa*
+id_ed25519*
+.netrc
+.npmrc
+.pypirc
 !.env.example
 
 # .tfvars is where per-environment values live, which in practice is where

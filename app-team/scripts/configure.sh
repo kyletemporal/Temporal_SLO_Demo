@@ -24,6 +24,12 @@ if [ -z "$NS" ] || [ -z "$TQ" ]; then
   echo "   eg: $0 my-team-prod orders"
   exit 2
 fi
+# These two become label values inside PromQL string literals. A quote or
+# backslash would end the literal early, and the "configured" rules would then
+# match something else (audit L18). Temporal names fit this set.
+for v in "$NS" "$TQ"; do
+  [[ "$v" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || { echo "refusing '$v': use letters, digits and . _ / -"; exit 2; }
+done
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="configured"

@@ -32,7 +32,7 @@ variable "retention_days" {
 }
 
 variable "api_key_auth" {
-  description = "Use API key authentication. Mutually exclusive with accepted_client_ca."
+  description = "Use API key authentication. Exclusive with accepted_client_ca unless allow_dual_auth (precondition in main.tf)."
   type        = bool
   default     = true
 }
@@ -41,6 +41,19 @@ variable "accepted_client_ca" {
   description = "Base64-encoded CA cert (PEM) for mTLS. Leave null when api_key_auth is true."
   type        = string
   default     = null
+}
+
+variable "allow_dual_auth" {
+  description = <<-EOT
+    Permit api_key_auth AND accepted_client_ca on one namespace. Default false.
+
+    Both at once is a pre-release Temporal Cloud feature that Support enables
+    per account; it excludes High Availability, and an API-key namespace cannot
+    add mTLS at all. Both values used to pass plan silently and fail (or
+    surprise) at apply; now it is a stated choice.
+  EOT
+  type        = bool
+  default     = false
 }
 
 variable "certificate_filters" {
@@ -64,6 +77,14 @@ variable "codec_server" {
     custom_error_link                = optional(string)
   })
   default = null
+
+  # The UI sends payloads, and with pass_access_token or
+  # include_cross_origin_credentials the user's session credentials, to this
+  # endpoint from the browser. Over http:// both travel in cleartext.
+  validation {
+    condition     = var.codec_server == null || startswith(try(var.codec_server.endpoint, ""), "https://")
+    error_message = "codec_server.endpoint must be an https:// URL: the UI sends decoded payloads and, with pass_access_token or include_cross_origin_credentials, session credentials to it."
+  }
 }
 
 variable "search_attributes" {

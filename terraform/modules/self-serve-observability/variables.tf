@@ -8,20 +8,67 @@
 # the platform. A team that needs different numbers should be talking to the
 # platform team, and requiring that conversation is the point.
 
+# INPUT VALIDATION IS THE INJECTION CONTROL, NOT A NICETY.
+#
+# team_name, namespace and task_queues are spliced into PromQL and LogQL label
+# matchers, alert titles and the dashboard JSON. A quote or backslash breaks out
+# of the matcher or the JSON string; a task queue of ".*" turns `task_queue=~`
+# into "every queue on the platform". Platform review of the tfvars diff was
+# the only thing in the way. The character sets below contain no quote, no
+# backslash and no regex metacharacter except "." (escaped where it is used).
+
 variable "team_name" {
   description = "Team identifier. Appears on the folder, the alerts and the contact point."
   type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9 _-]{0,62}$", var.team_name))
+    error_message = "team_name: 1-63 characters of letters, digits, space, _ or -, starting with a letter or digit. It is spliced into alert titles and dashboard JSON."
+  }
 }
 
 variable "namespace" {
-  description = "Temporal namespace this team's Workflows run in."
+  description = "Temporal namespace this team's Workflows run in. Must be listed in allowed_namespaces."
   type        = string
+
+  validation {
+    # Temporal namespace names (Cloud adds ".<account>"). No quote, backslash
+    # or regex metacharacter can reach the namespace="..." matcher.
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$", var.namespace))
+    error_message = "namespace: letters, digits, '.', '_' or '-' only (max 255). It is spliced into PromQL and LogQL matchers."
+  }
+}
+
+variable "allowed_namespaces" {
+  description = <<-EOT
+    PLATFORM-OWNED. The namespaces this team may point its dashboard and alerts
+    at. Set by the platform team in the calling root, not by the team.
+
+    The shared Prometheus and Loki datasources carry every team's series, so
+    the namespace matcher IS the tenancy boundary for what this module reads.
+    Without this list a team could set namespace to another team's and get a
+    dashboard and alerts over that team's Workflows. A precondition on the
+    folder fails the plan when namespace is not in it.
+  EOT
+  type        = list(string)
+
+  validation {
+    condition     = length(var.allowed_namespaces) > 0
+    error_message = "allowed_namespaces must list at least one namespace. The platform team sets it per team."
+  }
 }
 
 variable "task_queues" {
   description = "Task queues to scope dashboards and alerts to. Empty means the whole namespace."
   type        = list(string)
   default     = []
+
+  validation {
+    # No regex metacharacters other than ".", which main.tf escapes, so an
+    # entry cannot widen `task_queue=~"..."` to other teams' queues (".*").
+    condition     = alltrue([for q in var.task_queues : can(regex("^[A-Za-z0-9._:/-]{1,255}$", q))])
+    error_message = "task_queues: each entry is 1-255 characters of letters, digits, '.', '_', ':', '/' or '-'. Regex syntax such as .* is refused."
+  }
 }
 
 variable "sdk_emits_seconds" {

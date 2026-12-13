@@ -207,12 +207,14 @@ function buildLane(lane) {
 
   // Presets
   const sel = $(".preset", el);
-  sel.innerHTML = `<option value="">Preset…</option>` +
-    state.presets.filter(p => !p.lanes || p.lanes.includes(lane))
-      .map(p => `<option value="${p.name}">${p.title}</option>`).join("");
+  // Server strings go in as text, never as markup (audit L13): a preset
+  // title is one edit away from carrying HTML.
+  sel.replaceChildren(new Option("Preset…", ""),
+    ...state.presets.filter(p => !p.lanes || p.lanes.includes(lane))
+      .map(p => new Option(p.title, p.name)));
   sel.onchange = async () => {
     if (!sel.value) return;
-    await fetch(`/api/preset?lane=${lane}&name=${sel.value}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    await fetch(`/api/preset?lane=${lane}&name=${encodeURIComponent(sel.value)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     const p = state.presets.find(p => p.name === sel.value);
     $(".expect", el).textContent = p ? "Expect: " + p.expect : "";
     v.dirty = 0;
@@ -519,8 +521,17 @@ function render(snap) {
     const dg = $(".diag", v.el);
     const okMsg = l.diagnosis.length === 1 && /^(Keeping up|Idle)/.test(l.diagnosis[0]);
     dg.className = "diag" + (okMsg ? " ok" : "");
-    dg.innerHTML = `<div class="tag">DIAGNOSIS (heuristic over live measurements)</div>` +
-      l.diagnosis.map(t => `<p>${t}</p>`).join("");
+    // textContent, not innerHTML: the diagnosis is built from numbers and
+    // constants today, but it is server text, and the controller is one
+    // refactor away from putting a Worker-supplied string in it (audit L13).
+    const tag = document.createElement("div");
+    tag.className = "tag";
+    tag.textContent = "DIAGNOSIS (heuristic over live measurements)";
+    dg.replaceChildren(tag, ...l.diagnosis.map(t => {
+      const p = document.createElement("p");
+      p.textContent = t;
+      return p;
+    }));
 
     // Meters
     const meter = (m, val, frac) => { $(".v", m).textContent = val; $("i", m).style.width = Math.max(0, Math.min(1, frac)) * 100 + "%"; };

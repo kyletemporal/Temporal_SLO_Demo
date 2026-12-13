@@ -74,7 +74,12 @@ resource "temporalcloud_user" "team" {
   email          = each.key
   account_access = each.value.account_access
 
-  namespace_accesses = [{
+  # Omitted (null) for an Admin, as the variable's description always promised.
+  # The provider REFUSES namespace_accesses on an account Admin ("must be empty
+  # when account_access is admin") and also refuses an empty set ("omit the
+  # attribute instead"), so before this an Admin member failed every plan.
+  # Found by tests/access.tftest.hcl.
+  namespace_accesses = each.value.account_access == "Admin" ? null : [{
     namespace_id = module.namespace.id
     permission   = each.value.namespace_permission
   }]
@@ -86,6 +91,10 @@ resource "temporalcloud_user" "team" {
     precondition {
       condition     = each.value.account_access != "Owner"
       error_message = "Terraform cannot create or modify the Account Owner role. Import it if you need it in state, but manage it outside Terraform."
+    }
+    precondition {
+      condition     = each.value.account_access != "Admin" || var.allow_admin
+      error_message = "${each.key}: account_access = \"Admin\" grants the whole account, not this team's namespace. Use Developer or Read, or have the platform set allow_admin = true."
     }
   }
 }

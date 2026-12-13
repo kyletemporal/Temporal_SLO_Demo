@@ -43,6 +43,11 @@ WORKERS="${WORKERS:-1 2 4}"
 RATE="${RATE:-40}"
 DURATION="${DURATION:-3m}"
 ACTIVITY_DELAY_MS="${ACTIVITY_DELAY_MS:-50}"
+# DURATION and WARMUP reach bash arithmetic below, and $(( )) evaluates
+# array subscripts: DURATION='a[$(id)]m' would RUN id (audit L18). Numbers only.
+[[ "$DURATION" =~ ^[0-9]{1,5}[ms]?$ ]] || { echo "DURATION must look like 180, 180s or 3m"; exit 2; }
+[[ "$RATE" =~ ^[0-9]{1,5}$ && "$ACTIVITY_DELAY_MS" =~ ^[0-9]{1,6}$ ]] || { echo "RATE and ACTIVITY_DELAY_MS must be integers"; exit 2; }
+[[ "$WORKERS" =~ ^[0-9\ ]+$ ]] || { echo "WORKERS must be a space-separated list of integers"; exit 2; }
 PROM="${PROM:-http://localhost:9090}"
 OUTDIR="${OUTDIR:-./scale-results}"
 
@@ -55,6 +60,7 @@ OUTDIR="${OUTDIR:-./scale-results}"
 # draining the backlog it accumulated at the previous step — which reads as
 # throughput ABOVE the offered rate.
 WARMUP="${WARMUP:-60}"
+[[ "$WARMUP" =~ ^[0-9]{1,5}$ ]] || { echo "WARMUP must be an integer number of seconds"; exit 2; }
 
 # Duration of the measurement window, in seconds: the step minus the warmup.
 dur_to_s() {

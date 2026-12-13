@@ -35,6 +35,40 @@ DS_PLACEHOLDER = re.compile(r"^\$\{DS_[A-Z0-9_]+\}$")
 TARGET_UID = "prometheus"
 
 
+# Third-party content lands in a Grafana that anonymous viewers can open
+# (SECURITY.md D4), so it is checked before it is provisioned (audit L20).
+# Panel types: everything upstream used at the pinned commit (row, graph, text,
+# timeseries) plus Grafana's other core visualisations. A plugin panel type
+# would need a plugin nobody reviewed; refuse it rather than render it.
+SAFE_PANEL_TYPES = {
+    "row", "graph", "timeseries", "text", "stat", "gauge", "bargauge", "table",
+    "heatmap", "barchart", "piechart", "logs", "histogram", "state-timeline",
+    "status-history",
+}
+# Grafana sanitises text-panel HTML by default; these would only matter if
+# someone turned that off, which is exactly when they would do damage.
+UNSAFE_MARKERS = ("<script", "javascript:", "<iframe", "onerror=", "onload=")
+
+
+def unsafe_reason(dash, raw):
+    lowered = raw.lower()
+    for marker in UNSAFE_MARKERS:
+        if marker in lowered:
+            return f"contains {marker!r}"
+
+    def walk(panels):
+        for panel in panels or []:
+            kind = panel.get("type")
+            if kind not in SAFE_PANEL_TYPES:
+                return f"panel type {kind!r} is not a core Grafana panel"
+            found = walk(panel.get("panels"))
+            if found:
+                return found
+        return None
+
+    return walk(dash.get("panels"))
+
+
 def rewrite(node):
     """Walk the tree, replacing datasource placeholders in place."""
     if isinstance(node, dict):
@@ -55,7 +89,8 @@ def main():
 
     try:
         with open(src, encoding="utf-8") as fh:
-            dash = json.load(fh)
+            raw = fh.read()
+        dash = json.loads(raw)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"cannot read {src}: {exc}", file=sys.stderr)
         return 1
@@ -77,6 +112,11 @@ def main():
     if not isinstance(dash.get("panels"), list):
         print(f"{src}: no 'panels' array — not a Grafana dashboard", file=sys.stderr)
         return 3
+
+    reason = unsafe_reason(dash, raw)
+    if reason:
+        print(f"{src}: refused: {reason}", file=sys.stderr)
+        return 4
 
     dash.pop("__inputs", None)
     dash.pop("__requires", None)

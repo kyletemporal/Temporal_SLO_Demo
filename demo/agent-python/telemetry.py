@@ -94,7 +94,11 @@ def init_metrics(service_name: str) -> None:
     )
 
     reader = PeriodicExportingMetricReader(
-        OTLPMetricExporter(endpoint=endpoint, insecure=True),
+        # Plaintext only when the endpoint says http:// (the compose default,
+        # added above when no scheme is given). An https:// endpoint now gets
+        # TLS; before, insecure=True was hard-coded and silently downgraded it
+        # (audit M5).
+        OTLPMetricExporter(endpoint=endpoint, insecure=endpoint.startswith("http://")),
         export_interval_millis=10_000,
     )
 

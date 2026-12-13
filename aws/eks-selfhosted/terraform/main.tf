@@ -85,6 +85,14 @@ module "eks" {
   # aws-auth ConfigMap. Add more principals with `access_entries`.
   enable_cluster_creator_admin_permissions = true
 
+  # Stated, not inherited. These equal the eks module's v21 defaults today; set
+  # here so a module bump cannot quietly drop the audit log or envelope
+  # encryption of Secrets (the DB password lives in one). audit = who did what
+  # through the API; authenticator = which IAM principal it was.
+  enabled_log_types = ["api", "audit", "authenticator"]
+  create_kms_key    = true
+  encryption_config = { resources = ["secrets"] }
+
   addons = {
     coredns = {}
     eks-pod-identity-agent = {
@@ -93,6 +101,9 @@ module "eks" {
     kube-proxy = {}
     vpc-cni = {
       before_compute = true
+      # NetworkPolicy enforcement is OFF in VPC CNI by default; policies are
+      # then accepted and ignored. See var.enable_network_policy.
+      configuration_values = var.enable_network_policy ? jsonencode({ enableNetworkPolicy = "true" }) : null
     }
     # Prometheus keeps its TSDB on a gp3 volume, so the CSI driver is not
     # optional. Credentials come from EKS Pod Identity, not node-role policy.

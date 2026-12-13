@@ -7,8 +7,8 @@ Temporal Service on EKS.
 
 | | |
 |---|---|
-| [`terraform/export-sink`](terraform/export-sink) | S3 bucket, IAM role and the Temporal Cloud export sink |
-| [`k8s/worker`](k8s/worker) | Worker Deployment, IRSA service account, PDB, and **two** autoscaling options — KEDA (`scaledobject.yaml`) or a plain HPA (`hpa.yaml`) |
+| [`terraform/export-sink`](terraform/export-sink) | S3 bucket, IAM role and the Temporal Cloud export sink. `external_id` is required (or `acknowledge_no_external_id = true`); principals must be role ARNs; the bucket denies non-TLS access and aborts stale multipart uploads |
+| [`k8s/worker`](k8s/worker) | Worker Deployment, IRSA service account, PDB, a NetworkPolicy (`networkpolicy.yaml`: Prometheus in, DNS/Temporal/AWS/telemetry out — enforced only with a policy engine), and **two** autoscaling options — KEDA (`scaledobject.yaml`) or a plain HPA (`hpa.yaml`) |
 | [`k8s/karpenter`](k8s/karpenter) | NodePool + EC2NodeClass provisioning the nodes underneath the fleet |
 | [`eks-selfhosted`](eks-selfhosted) | **Self-hosted Temporal Server 1.28 on EKS** — VPC, EKS and RDS PostgreSQL in Terraform, then the Temporal chart and the `production/` monitoring bundle via Helm. Verified end to end on kind; not yet applied to AWS |
 

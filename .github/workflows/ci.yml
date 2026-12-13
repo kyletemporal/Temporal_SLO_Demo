@@ -21,6 +21,7 @@ jobs:
   go:
     name: Go (${{ matrix.module }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +32,10 @@ jobs:
         module: [demo/app, demo/lab, monitor, tools/k6protoset]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - id: present
         run: |
           if [ -f "${{ matrix.module }}/go.mod" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"
@@ -55,12 +60,17 @@ jobs:
   govulncheck:
     name: govulncheck (${{ matrix.module }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         module: [demo/app, demo/lab, monitor, tools/k6protoset]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - id: present
         run: |
           if [ -f "${{ matrix.module }}/go.mod" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
@@ -114,12 +124,17 @@ jobs:
       TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - name: hadolint (fails on warnings; ignores and reasons in .hadolint.yaml)
         run: |
           docker run --rm -i -v "$PWD/.hadolint.yaml:/cfg/hadolint.yaml:ro" "$HADOLINT" \
             hadolint --config /cfg/hadolint.yaml --failure-threshold warning - \
             < "${{ matrix.image.context }}/Dockerfile"
       - name: build
+        id: build
         # --pull: scan what a fresh build gets today, not a runner's cache.
         run: docker build --pull -t "scan/${{ matrix.image.name }}" "${{ matrix.image.context }}"
       - name: trivy — fail on fixable HIGH and CRITICAL
@@ -133,12 +148,34 @@ jobs:
           docker run --rm -v "$PWD:/w" "$TRIVY" image --input /w/image.tar \
             --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --exit-code 1 --no-progress $ignore
+      - name: SBOM (CycloneDX)
+        # An inventory of what is in each image (audit M16), so "are we
+        # affected by X" is a lookup, not a rebuild. Same Trivy, same tarball.
+        # Images are not published, so there is nothing to sign or attest yet;
+        # if they ever are, sign with cosign and attach this SBOM.
+        # Runs even when the vuln gate failed: that is when you want the list.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          docker run --rm -v "$PWD:/w" "$TRIVY" image --input /w/image.tar \
+            --format cyclonedx --output "/w/sbom-${{ matrix.image.name }}.cdx.json" --quiet
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: sbom-${{ matrix.image.name }}
+          path: sbom-${{ matrix.image.name }}.cdx.json
+          if-no-files-found: error
+          retention-days: 30
 
   generators:
     name: Dashboards match their generators
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
@@ -152,7 +189,7 @@ jobs:
         # the same `git diff`: a hand-swapped or stale protoset fails CI.
         run: cd tools/k6protoset && go run . ../../demo/k6/worker-tuning/temporal-api.protoset
       - name: regenerate and diff
-        # The repo rule is "edit the generator, not the JSON" (CONTRIBUTING.md).
+        # The repo rule is "edit the generator, not the JSON" (CLAUDE.md, Working rules).
         # Nothing enforced it, and hand-edits to generated dashboards are
         # silently reverted on the next run. This turns that into a failure at
         # review time instead of a surprise later.
@@ -178,8 +215,13 @@ jobs:
   java:
     name: Java (demo/lab/javaworker)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
@@ -197,8 +239,13 @@ jobs:
   k6:
     name: k6 script (demo/k6/worker-tuning)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - name: k6 inspect
         # Runs the init stage: parses the script and its imports AND loads the
         # committed protoset. Verified: a truncated protoset fails here. It does
@@ -211,8 +258,13 @@ jobs:
   shell:
     name: Shell syntax
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - name: bash -n every script
         run: |
           fail=0
@@ -230,8 +282,13 @@ jobs:
   config:
     name: YAML and JSON parse
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
@@ -274,8 +331,13 @@ jobs:
   promtool:
     name: Prometheus rules
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - name: check every rule file
         # -print0/xargs -0 rather than word-splitting a $(find) — the latter
         # breaks on any path containing a space and silently passed the whole
@@ -296,8 +358,13 @@ jobs:
   terraform:
     name: Terraform
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
@@ -322,34 +389,127 @@ jobs:
             (cd "$d" && terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform validate) || fail=1
           done
           exit $fail
-      - name: terraform test (mocked AWS provider)
-        working-directory: aws/eks-selfhosted/terraform
+      - name: terraform test (mocked providers)
+        # Roots run against their committed lock files. Modules have no lock
+        # file of their own (their callers pin providers), so they init
+        # normally; the lock that creates is not committed. Every test here
+        # uses mock_provider: nothing reaches AWS or Temporal Cloud.
         run: |
-          if [ -d tests ]; then terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform test; fi
+          fail=0
+          for d in aws/eks-selfhosted/terraform aws/terraform/export-sink terraform/patterns/03-credential-rotation; do
+            echo "::group::$d"
+            (cd "$d" && terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform test) || fail=1
+            echo "::endgroup::"
+          done
+          for d in terraform/modules/*/; do
+            [ -d "$d/tests" ] || continue
+            echo "::group::$d"
+            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform test) || fail=1
+            echo "::endgroup::"
+          done
+          exit $fail
 
   parity:
     name: Go/Python GenAI contract parity
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: test_parity.py
         working-directory: demo/agent-python
         run: |
-          pip install --quiet -r requirements.txt
+          # The same hash-checked lock the image installs (audit M14).
+          pip install --quiet --require-hashes --no-deps -r requirements.lock
+          pip install --quiet --require-hashes --no-deps -r ../lab/pyworker/requirements.lock
           python3 test_parity.py
           python3 test_limits.py
+          # TLS/API-key options and the per-run failure knob (needs LangChain).
+          python3 test_runtime.py
+          # Lab Python Worker settings: URL scheme, LANE, TLS/API key. No deps.
+          python3 ../lab/pyworker/test_labsettings.py
           # agent.py imports limits.py; a missing COPY in the Dockerfile or a
           # broken import shows up here instead of as a crash-looping Worker.
           python3 -c "import agent, workflow"
 
+  iac:
+    # Independent scanners over the Terraform, Kubernetes, Dockerfiles and
+    # Compose (audit L35). `terraform validate` proves syntax; nothing caught a
+    # regression to a public bucket, a wildcard IAM action or a privileged pod.
+    # Accepted findings live in .trivyignore.yaml with a reason and an expiry.
+    name: IaC scan (Trivy config, kubeconform)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: trivy config (fails on HIGH/CRITICAL)
+        run: |
+          docker run --rm -v "$PWD:/w:ro" \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            config --quiet --severity HIGH,CRITICAL --exit-code 1 \
+            --ignorefile /w/.trivyignore.yaml --skip-dirs '**/.terraform' /w
+      - name: kubeconform (strict; CRDs skipped)
+        run: |
+          docker run --rm -v "$PWD:/w:ro" -w /w \
+            ghcr.io/yannh/kubeconform@sha256:6b90a5f23d846140ce0194fe050b1995e546eba938f3a6bf10c039dd5e24588f \
+            -strict -ignore-missing-schemas -kubernetes-version 1.33.0 -summary \
+            aws/k8s/worker/*.yaml aws/k8s/karpenter/nodepool.yaml \
+            aws/eks-selfhosted/helm/networkpolicies.yaml aws/eks-selfhosted/helm/servicemonitor.yaml
+
+  secrets:
+    # Every commit, not just the tree (audit L16). The hygiene job's regex
+    # knows five patterns; gitleaks knows a few hundred, and a key deleted in
+    # a later commit is still in history for anyone who clones. Pinned by
+    # digest and run from the image, not a third-party action (P9).
+    name: Secret scan (git history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --no-banner --redact --exit-code 1 /repo
+
   hygiene:
     name: Repository hygiene
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The job token stays out of .git/config, where any later step
+          # (or a compromised action) could read it (audit L17).
+          persist-credentials: false
+      - name: Python locks agree with the direct pins
+        # The images install requirements.lock with --require-hashes (audit
+        # M14). A pin edited in requirements.txt without a re-lock would be
+        # silently ignored by the build; fail instead.
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          bad = 0
+          for d in ("demo/agent-python", "demo/lab/pyworker"):
+              norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+              lock = {norm(m[0]): m[1] for m in re.findall(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)", open(f"{d}/requirements.lock").read(), re.M)}
+              for name, ver in re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", open(f"{d}/requirements.txt").read(), re.M):
+                  if lock.get(norm(name)) != ver:
+                      print(f"{d}: requirements.txt pins {name}=={ver}, lock has {lock.get(norm(name))}")
+                      bad += 1
+          sys.exit(1 if bad else 0)
+          PY
       - name: no unresolved transfer placeholders
         # These mark decisions that must be made before the repo is published
         # under the org — support posture, disclosure routing, CODEOWNERS

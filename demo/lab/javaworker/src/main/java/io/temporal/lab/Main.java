@@ -194,12 +194,21 @@ public final class Main {
   }
 
   static WorkflowServiceStubs stubs(Scope scope) {
+    String target = env("TEMPORAL_ADDRESS", "temporal:7233");
     WorkflowServiceStubsOptions.Builder b =
-        WorkflowServiceStubsOptions.newBuilder()
-            .setTarget(env("TEMPORAL_ADDRESS", "temporal:7233"))
-            .setMetricsScope(scope);
+        WorkflowServiceStubsOptions.newBuilder().setTarget(target).setMetricsScope(scope);
     String apiKey = env("TEMPORAL_API_KEY", "");
     String cert = env("TEMPORAL_TLS_CERT", "");
+    // Plaintext is right for the Compose lab and wrong anywhere else, and it used to start with no
+    // sign of which one it was doing (audit M5). Behaviour is unchanged; the choice is now visible.
+    if (apiKey.isEmpty() && cert.isEmpty() && !isLocalTarget(target)) {
+      log.warning(
+          "connecting to "
+              + target
+              + " in PLAINTEXT with no credentials: Workflow payloads and the Namespace cross the"
+              + " network unencrypted. Set TEMPORAL_API_KEY, or TEMPORAL_TLS_CERT and"
+              + " TEMPORAL_TLS_KEY.");
+    }
     try {
       if (!apiKey.isEmpty()) {
         b.setEnableHttps(true).addApiKey(() -> apiKey);
@@ -223,6 +232,25 @@ public final class Main {
       throw new IllegalStateException("TLS setup failed: " + e, e);
     }
     return WorkflowServiceStubs.newServiceStubs(b.build());
+  }
+
+  /**
+   * True for loopback and for single-label names such as {@code temporal:7233}: a Compose or
+   * Kubernetes-namespace-local service, where a plaintext dev server is the expected setup. Any
+   * dotted name or non-loopback IP is treated as reaching across a network.
+   */
+  public static boolean isLocalTarget(String target) {
+    String host = target.replaceFirst("^[a-z]+://", "");
+    if (host.startsWith("[")) {
+      host = host.substring(1, Math.max(1, host.indexOf(']')));
+    } else if (host.indexOf(':') == host.lastIndexOf(':')) {
+      host = host.replaceFirst(":\\d*$", "");
+    }
+    host = host.toLowerCase(java.util.Locale.ROOT);
+    return host.equals("localhost")
+        || host.equals("::1")
+        || host.startsWith("127.")
+        || (!host.isEmpty() && !host.contains(".") && !host.contains(":"));
   }
 
   static boolean olderThan(String v, int maj, int min, int patch) {

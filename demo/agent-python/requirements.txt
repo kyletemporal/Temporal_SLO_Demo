@@ -2,9 +2,17 @@
 # dependency is the first thing that breaks a demo, and it breaks it on
 # someone else's laptop rather than here.
 #
-# Refresh deliberately — edit the pins, rebuild with
+# Refresh deliberately — edit the pins, re-lock, rebuild with
 # `docker compose --profile langchain build agent-worker-langchain`, and run
 # `make agent-py-test` — not silently at build time.
+#
+# The image installs requirements.lock (every transitive package, with
+# hashes), not this file. After editing a pin here, re-lock:
+#
+#   uv pip compile requirements.txt --universal --python-version 3.12 \
+#     --generate-hashes --no-header -o requirements.lock
+#
+# CI fails if a pin here and the lock disagree.
 
 temporalio==1.38.0
 

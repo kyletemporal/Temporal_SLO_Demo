@@ -19,6 +19,55 @@ from agent import run_langchain_agent
 from workflow import LangChainAgentWorkflow
 
 
+def connect_options() -> dict:
+    """TLS and API-key settings for Client.connect, from the environment.
+
+    Plaintext stays the default, because the compose Frontend is plaintext. The
+    point is that pointing this Worker at Temporal Cloud or an mTLS cluster is
+    configuration, not a code edit (audit M5):
+
+      TEMPORAL_API_KEY          API key; turns TLS on unless TEMPORAL_TLS=false
+      TEMPORAL_TLS              true/false
+      TEMPORAL_TLS_CA           CA bundle path (default: system roots)
+      TEMPORAL_TLS_CERT/_KEY    client certificate and key paths (mTLS)
+      TEMPORAL_TLS_SERVER_NAME  SNI / verification name override
+
+    An API key over plaintext is refused, not warned about: the key would cross
+    the network in the clear on every call.
+    """
+    from temporalio.service import TLSConfig
+
+    api_key = os.getenv("TEMPORAL_API_KEY") or None
+    tls_env = os.getenv("TEMPORAL_TLS", "").strip().lower()
+    if tls_env not in ("", "1", "0", "true", "false", "yes", "no"):
+        raise RuntimeError(f"TEMPORAL_TLS must be true or false, got {tls_env!r}")
+    tls = tls_env in ("1", "true", "yes") or (api_key is not None and tls_env == "")
+    if api_key and not tls:
+        raise RuntimeError("refusing to send TEMPORAL_API_KEY over plaintext; drop TEMPORAL_TLS=false")
+
+    def read(var: str) -> bytes | None:
+        path = os.getenv(var)
+        if not path:
+            return None
+        with open(path, "rb") as f:
+            return f.read()
+
+    opts: dict = {}
+    if tls:
+        cert, key = read("TEMPORAL_TLS_CERT"), read("TEMPORAL_TLS_KEY")
+        if bool(cert) != bool(key):
+            raise RuntimeError("TEMPORAL_TLS_CERT and TEMPORAL_TLS_KEY must be set together")
+        opts["tls"] = TLSConfig(
+            server_root_ca_cert=read("TEMPORAL_TLS_CA"),
+            client_cert=cert,
+            client_private_key=key,
+            domain=os.getenv("TEMPORAL_TLS_SERVER_NAME") or None,
+        )
+    if api_key:
+        opts["api_key"] = api_key
+    return opts
+
+
 async def connect_with_retry(address: str, namespace: str) -> Client:
     """Retry the initial connection, matching dialTemporal in the Go worker.
 
@@ -26,11 +75,12 @@ async def connect_with_retry(address: str, namespace: str) -> Client:
     will accept connections; crash-looping on that produces a confusing first
     run for no reason.
     """
+    opts = connect_options()  # config errors fail fast, outside the retry loop
     last: Exception | None = None
     for attempt in range(1, 31):
         try:
-            client = await Client.connect(address, namespace=namespace)
-            logging.info("connected to Temporal at %s (namespace %s)", address, namespace)
+            client = await Client.connect(address, namespace=namespace, **opts)
+            logging.info("connected to Temporal at %s (namespace %s, tls %s)", address, namespace, "tls" in opts)
             return client
         except Exception as exc:  # noqa: BLE001 — retried below
             last = exc

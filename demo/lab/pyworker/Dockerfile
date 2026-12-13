@@ -7,8 +7,11 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 # One pinned dependency: the SDK under test.
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt && useradd -u 10001 app
+# The hash-pinned lock, transitive packages included (audit M14). Re-lock with
+# uv pip compile requirements.txt --universal --python-version 3.12 \
+#   --generate-hashes --no-header -o requirements.lock
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock && useradd -u 10001 app
 
 COPY *.py /app/
 WORKDIR /app

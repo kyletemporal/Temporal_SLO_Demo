@@ -26,6 +26,13 @@ scrape_configs:
   # On Kubernetes, prefer kubernetes_sd_configs over static targets so pods are
   # discovered as they move. The static form below is the shape to copy if you
   # are on VMs.
+  #
+  # These scrapes are plaintext and unauthenticated, as Temporal's metrics
+  # endpoint is by default (audit I7). /metrics names every namespace and task
+  # queue, so keep it off shared networks: restrict who can reach :9090 with a
+  # NetworkPolicy or security group, or put it behind a mesh or proxy with TLS
+  # and add `scheme: https` plus `tls_config` (ca_file, cert_file, key_file)
+  # to each job here. The Cloud example below already uses TLS.
   # ---------------------------------------------------------------------------
   - job_name: temporal-frontend
     metrics_path: /metrics

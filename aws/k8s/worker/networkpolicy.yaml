@@ -1,0 +1,70 @@
+# NetworkPolicy for the Worker fleet (audit P7 / L25).
+#
+# Enforced only where a policy engine runs. On EKS that is VPC CNI's
+# network-policy agent (aws/eks-selfhosted: terraform enable_network_policy =
+# true). Without one, this object is accepted and does nothing.
+#
+# Ingress: only Prometheus, only the metrics port. pprof (6060) is bound to
+# 127.0.0.1 in the Worker and listed nowhere here.
+#
+# Egress, by purpose:
+#   DNS          kube-system, 53/UDP+TCP
+#   Temporal     self-hosted frontend in namespace `temporal` (7233), or
+#                Temporal Cloud on 7233 anywhere (its addresses are not fixed)
+#   AWS APIs     443 anywhere: STS for IRSA, S3/KMS/Secrets Manager. If you use
+#                VPC endpoints or Temporal Cloud PrivateLink these resolve to
+#                private IPs and are still covered by 0.0.0.0/0.
+#   Telemetry    the collector (4317) and Pyroscope (4040) in `observability`
+# Everything else, including every other pod in the cluster, is refused.
+#
+# ADJUST the namespace names to your cluster: `monitoring` matches
+# aws/eks-selfhosted, `observability` matches the env values in
+# worker-deployment.yaml. For the self-hosted frontend to accept this fleet,
+# label the namespace: kubectl label namespace temporal-workers
+# temporal-selfhosted/client=true (see aws/eks-selfhosted/helm/networkpolicies.yaml).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: temporal-worker
+  namespace: temporal-workers
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: temporal-worker
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - { protocol: TCP, port: 9090 }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: temporal
+      ports:
+        - { protocol: TCP, port: 7233 }
+    - to:
+        - ipBlock: { cidr: 0.0.0.0/0 }
+      ports:
+        - { protocol: TCP, port: 7233 }
+        - { protocol: TCP, port: 443 }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+      ports:
+        - { protocol: TCP, port: 4317 }
+        - { protocol: TCP, port: 4040 }

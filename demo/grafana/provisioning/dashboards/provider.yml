@@ -4,9 +4,13 @@ providers:
   - name: temporal
     orgId: 1
     type: file
-    disableDeletion: false
+    # Every board here is generated (tools/generate_*.py) or fetched; the files
+    # on disk are the source of truth. A UI save or delete would be silently
+    # reverted on the next provisioning pass, or worse, survive in Grafana's DB
+    # and diverge from the repo. Neither is allowed (audit M7).
+    disableDeletion: true
     updateIntervalSeconds: 30
-    allowUiUpdates: true
+    allowUiUpdates: false
     options:
       path: /var/lib/grafana/dashboards
       # Turns the custom/ and community/ subdirectories into Grafana folders.

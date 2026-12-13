@@ -1,0 +1,17 @@
+# monitor/Dockerfile does `COPY . .`, so everything not listed here is sent
+# to the builder and copied into the build stage (audit L14). Only the binary
+# reaches the final image, but a local config with a real address, a key file
+# or a .env should not reach the builder, its cache or a CI log either.
+.git
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.crt
+slo-config.yaml
+*.local.yaml
+bin/
+dist/
+*.test
+*.out

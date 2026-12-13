@@ -25,15 +25,22 @@ WORKDIR /app
 
 # Requirements first so the dependency layer caches independently of the source.
 # Without this split every edit to agent.py re-resolves the whole LangChain tree.
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+#
+# The LOCK file, not requirements.txt, and every hash required (audit M14).
+# requirements.txt pins 8 direct packages; LangChain pulls ~50 more, which were
+# resolved fresh at every build, so two builds a month apart could differ and a
+# compromised release of any of them would install silently. --require-hashes
+# also rejects anything not in the lock; --no-deps stops pip resolving past it.
+# Re-lock: see the header of requirements.txt.
+COPY requirements.lock .
+RUN pip install --require-hashes --no-deps -r requirements.lock
 
 # test_parity.py rides along deliberately. It is the only way to run the
 # contract check on a host without the OTel Python packages installed — which
 # is most hosts, since this image exists precisely so nobody has to install
 # them. A few KB of pure-Python test in exchange for a check that can actually
 # be run is the right trade.
-COPY telemetry.py limits.py agent.py workflow.py worker.py test_parity.py test_limits.py ./
+COPY telemetry.py limits.py agent.py workflow.py worker.py test_parity.py test_limits.py test_runtime.py ./
 
 # Non-root. SECURITY.md finding P4 applies to every service in this stack, and
 # a new one should not arrive already in violation.

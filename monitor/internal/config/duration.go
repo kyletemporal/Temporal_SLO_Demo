@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,13 +44,25 @@ func ParseDuration(s string) (time.Duration, error) {
 		if m[2] == "w" {
 			hours *= 7
 		}
-		return time.Duration(hours * float64(time.Hour)), nil
+		// Converting an out-of-range float to int64 is implementation-defined
+		// in Go: "99999999999w" came back as a NEGATIVE duration, which then
+		// passed a "> 0"-only check as a different, wrong number.
+		return fromFloat(s, hours*float64(time.Hour))
 	}
 	v, err := time.ParseDuration(s)
 	if err != nil {
 		return 0, fmt.Errorf("parsing duration %q (use ns/us/ms/s/m/h, or d/w): %w", s, err)
 	}
 	return v, nil
+}
+
+// fromFloat converts nanoseconds held in a float, refusing values a
+// time.Duration cannot represent rather than letting them wrap.
+func fromFloat(src string, ns float64) (time.Duration, error) {
+	if math.IsNaN(ns) || ns >= math.MaxInt64 || ns <= math.MinInt64 {
+		return 0, fmt.Errorf("duration %q is out of range (max about 292 years)", src)
+	}
+	return time.Duration(ns), nil
 }
 
 func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
@@ -65,7 +78,11 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 		if err := node.Decode(&n); err != nil {
 			return err
 		}
-		*d = Duration(time.Duration(n * float64(time.Second)))
+		v, err := fromFloat(node.Value, n*float64(time.Second))
+		if err != nil {
+			return err
+		}
+		*d = Duration(v)
 		return nil
 	}
 

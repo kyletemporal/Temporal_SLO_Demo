@@ -29,6 +29,7 @@ services:
       # ANONYMOUS users in this mode. That is the intended result, not a
       # regression.
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_VIEWERS_CAN_EDIT: "false"
 
   temporal-ui:
     # Write actions stay disabled (TEMPORAL_DISABLE_WRITE_ACTIONS in the base

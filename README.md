@@ -90,7 +90,7 @@ first build (Go modules + images). Then:
 
 | | |
 |---|---|
-| Grafana | <http://localhost:3000> — anonymous viewer; `admin` + `GRAFANA_ADMIN_PASSWORD` from `demo/.env` to edit |
+| Grafana | <http://localhost:3000> — anonymous viewer (`GRAFANA_ANONYMOUS=false` to require login); `admin` + `GRAFANA_ADMIN_PASSWORD` from `demo/.env`. Provisioned boards are read-only |
 | Prometheus | <http://localhost:9090> |
 | Temporal UI | <http://localhost:8080> |
 
