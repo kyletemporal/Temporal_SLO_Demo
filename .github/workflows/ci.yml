@@ -199,13 +199,27 @@ jobs:
         run: |
           python3 - <<'EOF'
           import json, pathlib, sys, yaml
+          # Compose's merge tags are valid Compose YAML but unknown to
+          # safe_load, which rejected demo/docker-compose.lan.yml (`ports:
+          # !override`). Accept exactly those two and parse their node as
+          # plain data; any other unknown tag still fails.
+          class Loader(yaml.SafeLoader):
+              pass
+          def plain(loader, node):
+              if isinstance(node, yaml.MappingNode):
+                  return loader.construct_mapping(node)
+              if isinstance(node, yaml.SequenceNode):
+                  return loader.construct_sequence(node)
+              return loader.construct_scalar(node)
+          for tag in ('!override', '!reset'):
+              Loader.add_constructor(tag, plain)
           bad = 0
           for p in pathlib.Path('.').rglob('*'):
               if '.git/' in str(p) or not p.is_file():
                   continue
               try:
                   if p.suffix in ('.yml', '.yaml'):
-                      list(yaml.safe_load_all(p.read_text()))
+                      list(yaml.load_all(p.read_text(), Loader=Loader))
                   elif p.suffix == '.json':
                       json.loads(p.read_text())
                   else:
