@@ -48,7 +48,9 @@ from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
+import limits
 import telemetry
 
 log = logging.getLogger(__name__)
@@ -228,10 +230,31 @@ def _build_model(provider: str, model: str):
 @activity.defn
 async def run_langchain_agent(req: AgentRequest) -> AgentReply:
     global _fail_tool_rate
-    _fail_tool_rate = req.fail_tool_rate
 
+    # Limits first, before anything is billed. Nothing in front of this
+    # Activity validates its input — LangChainAgentWorkflow is started directly
+    # against the Frontend — so this is the only place they can live. Same
+    # limits as the Go API and AgentWorkflow; see limits.py.
     provider = req.provider or "anthropic"
-    model = req.model or ("claude-opus-5" if provider == "anthropic" else os.getenv("OPENAI_MODEL", "gpt-4.1-mini"))
+    default_model = "claude-opus-5" if provider == "anthropic" else os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    try:
+        checked = limits.check_request(
+            prompt=req.prompt,
+            provider=provider,
+            model=req.model,
+            max_iterations=req.max_iterations,
+            fail_tool_rate=req.fail_tool_rate,
+            priced=set(telemetry.PRICING),
+            default_model=default_model,
+        )
+    except limits.LimitError as exc:
+        # Recorded so a refused run is visible on the outcomes panel, and
+        # non-retryable because the same input fails the same way every time.
+        telemetry.record_agent_run(AGENT_NAME, "error", "bad_request", 0)
+        raise ApplicationError(str(exc), type="bad_request", non_retryable=True) from exc
+
+    _fail_tool_rate = checked.fail_tool_rate
+    provider, model = checked.provider, checked.model
 
     callback = GenAITelemetryCallback(provider, model)
 
@@ -250,7 +273,7 @@ async def run_langchain_agent(req: AgentRequest) -> AgentReply:
         # because LangGraph counts model and tool steps as separate nodes.
         result = await agent.ainvoke(
             {"messages": [HumanMessage(content=req.prompt)]},
-            config={"callbacks": [callback], "recursion_limit": req.max_iterations * 2},
+            config={"callbacks": [callback], "recursion_limit": checked.max_iterations * 2},
         )
 
         answer = ""

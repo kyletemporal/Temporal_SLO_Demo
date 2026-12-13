@@ -39,10 +39,33 @@ this stack.
 
 | Service | URL | Credentials |
 |---|---|---|
-| Grafana | http://localhost:3000 | anonymous viewer; `admin` / `admin` to edit |
+| Grafana | http://localhost:3000 | anonymous viewer; `admin` + `GRAFANA_ADMIN_PASSWORD` from `demo/.env` to edit |
 | Prometheus | http://localhost:9090 | — |
-| Temporal UI | http://localhost:8080 | — |
+| Temporal UI | http://localhost:8080 | — (read-only: write actions disabled) |
 | Demo API | http://localhost:8081 | — |
+
+There are no default passwords. The first `make` (or `./deploy.sh`) generates
+random `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD` values into `demo/.env`
+(gitignored) and never replaces them afterwards. **Upgrading a stack created
+before this change:** its Postgres was initialised with the old password, so run
+`make reset` once.
+
+Every port is published on **127.0.0.1 only**, so none of these is reachable
+from another machine. To show Grafana and the Temporal UI to a room, run
+`make up-lan` instead of `make up`: it shares those two (Grafana then requires
+a login) and keeps the rest on loopback. See
+[`docker-compose.lan.yml`](docker-compose.lan.yml) and `SECURITY.md` D2.
+
+The Temporal UI cannot terminate, signal, reset or start Workflows. Use the
+`make` targets or the `temporal` CLI for that; nothing in the runbook needs the
+UI to write.
+
+The API validates its input and refuses the chaos levers (`stuckMode`,
+`failureRate`, an orphan `taskQueue`, `loopForever`, `failToolRate`) with **403
+unless `CHAOS_ENABLED=1`**. Compose sets it to 1, so every scenario below works
+unchanged; `CHAOS_ENABLED=0 make up` shows the API with them refused. Agent runs
+are capped at 12 iterations and an 8000-byte prompt, and may only name a priced
+model or one listed in `AGENT_ALLOWED_MODELS`. See `SECURITY.md` D6 and D12.
 
 Then work through `docs/CHAOS-RUNBOOK.md`.
 

@@ -56,13 +56,24 @@ region and run:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/kyletemporal/Temporal_SLO_Demo/main/aws/eks-selfhosted/scripts/cloudshell.sh
+less cloudshell.sh        # read it: it runs with your console credentials
 bash cloudshell.sh up
 ```
 
+**What runs is pinned to one commit.** The script deploys the commit in its
+`PINNED_REF`, not whatever `main` is today, and refuses to continue if the
+checkout is not exactly that SHA. A branch or tag name in `REPO_REF` is
+refused unless you also set `ALLOW_MUTABLE_REF=1`. To deploy a different
+commit, review it and pass its full SHA: `REPO_REF=<40-char sha> bash cloudshell.sh up`.
+
+The script file itself still comes from `main` in the command above. To pin
+that too, replace `main` in the URL with a commit SHA you have reviewed.
+
 `up` does the following:
 1. Installs pinned, checksum-verified Terraform, Helm and kubectl into
-   `~/.local/bin`.
-2. Shallow-clones this repo.
+   `~/.local/bin`. (The checksums come from the same origin as the binaries,
+   so they catch corruption, not a compromised release host.)
+2. Fetches the pinned commit of this repo (shallow) and verifies `HEAD`.
 3. Creates a versioned, encrypted, private S3 bucket for Terraform state.
 4. Runs `terraform apply`, which shows the plan and asks before changing
    anything.

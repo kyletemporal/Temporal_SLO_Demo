@@ -7,6 +7,12 @@ K6 := docker compose --profile tools run --rm k6 run
 # stopped with the rest of the stack instead of being left running.
 ALL_PROFILES := --profile lab --profile langchain --profile tools
 
+# Every compose command needs POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD
+# (docker-compose.yml requires them; there are no literal defaults any more).
+# Generate any that are missing into .env before a target runs. Idempotent —
+# an existing value is never replaced. See scripts/ensure-env.sh.
+_ENSURE_ENV := $(shell bash scripts/ensure-env.sh 1>&2)
+
 .PHONY: help
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -19,12 +25,22 @@ help: ## Show this help
 up: ## Build and start the full stack
 	docker compose up -d --build
 	@echo ""
-	@echo "  Grafana      http://localhost:3000  (anonymous viewer, admin/admin to edit)"
+	@echo "  Grafana      http://localhost:3000  (anonymous viewer; admin password: grep GRAFANA_ADMIN_PASSWORD .env)"
 	@echo "  Prometheus   http://localhost:9090"
 	@echo "  Temporal UI  http://localhost:8080"
 	@echo "  Demo API     http://localhost:8081"
 	@echo ""
 	@echo "  Next: make verify"
+	@echo "  Every port is on 127.0.0.1. To show Grafana to a room: make up-lan"
+
+.PHONY: up-lan
+up-lan: ## Start the stack with Grafana + Temporal UI (read-only) shared on the LAN
+	@# Only those two leave loopback; see docker-compose.lan.yml for why the
+	@# rest must not. Grafana login is required in this mode.
+	docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d --build
+	@echo ""
+	@echo "  SHARED on all interfaces: Grafana :3000 (login required), Temporal UI :8080 (read-only)"
+	@echo "  Everything else stays on 127.0.0.1. Go back with: make up"
 
 .PHONY: down
 down: ## Stop the stack, KEEPING metrics and logs
@@ -326,6 +342,8 @@ agent-py-test: ## Verify the Python worker agrees with the Go worker (cost, taxo
 	@# a bare `python3 test_parity.py` fails with ModuleNotFoundError on a
 	@# perfectly good machine. Falling back to the image keeps the check
 	@# runnable everywhere, at the cost of building it once.
+	@# test_limits.py has no dependencies, so it always runs on the host.
+	@cd agent-python && python3 test_limits.py
 	@if python3 -c "import opentelemetry.exporter.otlp.proto.grpc.metric_exporter" 2>/dev/null; then \
 		cd agent-python && python3 test_parity.py; \
 	else \

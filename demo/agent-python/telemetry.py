@@ -178,7 +178,9 @@ def classify_error(exc: BaseException) -> str:
         return "timeout"
     if "refusal" in msg or "content_filter" in msg:
         return "refusal"
-    if "400" in msg or "invalid_request" in msg:
+    # "bad_request" itself: matches the errors this code raises (unknown
+    # provider, disallowed model), which carry no 400. Same fix as Go.
+    if "400" in msg or "invalid_request" in msg or "bad_request" in msg:
         return "bad_request"
     if "500" in msg or "502" in msg or "503" in msg:
         return "server_error"

@@ -184,27 +184,24 @@ func InvokeModel(ctx context.Context, req LLMRequest) (LLMReply, error) {
 		reply LLMReply
 		err   error
 	)
-	switch req.Provider {
-	case "anthropic":
-		reply, err = invokeAnthropic(ctx, req)
-	case "openai":
-		reply, err = invokeOpenAI(ctx, req)
-	case "mock", "":
-		reply, err = invokeMock(ctx, req)
-	default:
-		// Assigned rather than returned, so it falls through to recordLLMCall
-		// below like every other failure.
+	metricModel := req.Model
+	switch {
+	case req.Model != "" && !allowedModels("ANTHROPIC_MODEL", "OPENAI_MODEL")[req.Model]:
+		// Where the money is spent, so the allow-list is enforced here as well
+		// as at the API: a Workflow started directly never passed the API.
+		// Same allow-list (priced models + AGENT_ALLOWED_MODELS), plus the
+		// models this Worker's own environment selects by default.
 		//
-		// This branch originally returned early, and the gap was caught by
-		// tools/check_dashboard_queries.py: a deliberately-triggered bad
-		// provider produced a failed Workflow and NO error metric at all. A
-		// misconfigured provider name is exactly the kind of deploy-time
-		// mistake the error panel exists to surface, and it was the one error
-		// the panel could not see.
-		err = fmt.Errorf("bad_request: unknown provider %q", req.Provider)
+		// The metric gets a fixed label, not the rejected string: a caller
+		// minting one model name per request would otherwise mint one series
+		// per request on gen_ai_client_operation_duration.
+		err = fmt.Errorf("bad_request: model %q is not allowed", req.Model)
+		metricModel = "not_allowed"
+	default:
+		reply, err = dispatchModel(ctx, req)
 	}
 
-	recordLLMCall(ctx, reply, req.Provider, req.Model, time.Since(start), err)
+	recordLLMCall(ctx, reply, req.Provider, metricModel, time.Since(start), err)
 
 	if err != nil {
 		// The classified bucket becomes the Application Error TYPE, which is
@@ -333,4 +330,28 @@ func invokeMock(ctx context.Context, req LLMRequest) (LLMReply, error) {
 		StopReason: "end_turn",
 		Usage:      usage,
 	}, nil
+}
+
+// dispatchModel calls the provider named in the request.
+func dispatchModel(ctx context.Context, req LLMRequest) (reply LLMReply, err error) {
+	switch req.Provider {
+	case "anthropic":
+		reply, err = invokeAnthropic(ctx, req)
+	case "openai":
+		reply, err = invokeOpenAI(ctx, req)
+	case "mock", "":
+		reply, err = invokeMock(ctx, req)
+	default:
+		// Returned as an error rather than early from InvokeModel, so it
+		// reaches recordLLMCall there like every other failure.
+		//
+		// This branch originally returned early, and the gap was caught by
+		// tools/check_dashboard_queries.py: a deliberately-triggered bad
+		// provider produced a failed Workflow and NO error metric at all. A
+		// misconfigured provider name is exactly the kind of deploy-time
+		// mistake the error panel exists to surface, and it was the one error
+		// the panel could not see.
+		err = fmt.Errorf("bad_request: unknown provider %q", req.Provider)
+	}
+	return reply, err
 }

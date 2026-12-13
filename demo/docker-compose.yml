@@ -10,6 +10,20 @@
 # auto-setup at first boot and is version-specific; pointing a new server at an
 # old schema fails in confusing ways. Always use --clean when switching.
 #
+# EVERY PUBLISHED PORT IS BOUND TO 127.0.0.1. A bare "7233:7233" binds all
+# interfaces, and this stack authenticates nobody: 7233 is the whole Temporal
+# control plane (start, terminate, read every payload) over plaintext, and it
+# was reachable from any machine on the same wifi. Measured before the change:
+# fifteen publishes on 0.0.0.0. Every consumer is either on the Compose network
+# or on this host, so loopback costs the demo nothing.
+#
+# To show Grafana or the Temporal UI to a room, opt in to the LAN override,
+# which publishes those two and nothing else (and turns Grafana login on):
+#
+#   make up-lan     # docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
+#
+# Do not add a bare "host:container" port here. SECURITY.md D2.
+#
 name: temporal-obs-demo
 
 services:
@@ -21,7 +35,12 @@ services:
     container_name: tobs-postgres
     environment:
       POSTGRES_USER: temporal
-      POSTGRES_PASSWORD: temporal
+      # REQUIRED, never a literal. A literal here ignores .env and the shell,
+      # so the "override it" advice in SECURITY.md D5 silently did nothing.
+      # `make` and ./deploy.sh generate a random value into demo/.env
+      # (scripts/ensure-env.sh); a bare `docker compose` without it stops here
+      # with this message instead of starting on a guessable password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U temporal"]
       interval: 5s
@@ -48,7 +67,7 @@ services:
       DB: postgres12
       DB_PORT: 5432
       POSTGRES_USER: temporal
-      POSTGRES_PWD: temporal
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
       POSTGRES_SEEDS: postgresql
       # Exposes the Prometheus scrape endpoint on :8000. Without this the
       # entire "Service Health" and "Persistence" half of the dashboard is dark.
@@ -60,12 +79,12 @@ services:
       # for what 1.27.4 already does by default and what it does not.
       - ./temporal/dynamicconfig/development.yaml:/etc/temporal/config/dynamicconfig/docker.yaml:ro
     ports:
-      - "7233:7233"   # gRPC — Frontend Service (also the health check port)
+      - "127.0.0.1:7233:7233"   # gRPC — Frontend Service (also the health check port)
       # HTTP API. Already enabled by auto-setup (httpPort 7243, no env var
       # needed); publishing it is what makes Nexus callbacks and the HTTP API
       # reachable from outside the Compose network.
-      - "7243:7243"   # HTTP — Nexus callbacks and the frontend HTTP API
-      - "8000:8000"   # Prometheus metrics
+      - "127.0.0.1:7243:7243"   # HTTP — Nexus callbacks and the frontend HTTP API
+      - "127.0.0.1:8000:8000"   # Prometheus metrics
     healthcheck:
       # NOT 127.0.0.1. auto-setup binds the Frontend to the container's own
       # eth0 address (BIND_ON_IP defaults to that, not to 0.0.0.0), so nothing
@@ -89,8 +108,15 @@ services:
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_CORS_ORIGINS: http://localhost:3000
+      # Read-only UI: no terminate, cancel, signal, reset or start from the
+      # browser. The UI authenticates nobody, so with write actions on, anyone
+      # who can load the page can terminate every Workflow. Every chaos
+      # scenario drives Temporal through the API or `make`, never the UI, so
+      # nothing in the demo needs these. Variable name verified against the
+      # 2.53.3 image's config/docker.yaml (disableWriteActions).
+      TEMPORAL_DISABLE_WRITE_ACTIONS: "true"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -113,8 +139,17 @@ services:
       HTTP_PORT: "8081"
       METRICS_PORT: "8077"
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+      # The chaos levers (stuckMode, failureRate, an orphan taskQueue,
+      # loopForever, failToolRate, a bogus provider) are refused with 403
+      # unless this is 1. ON here because breaking things is what this stack
+      # is for; OFF in the code's default so a copied API does not ship them.
+      # `CHAOS_ENABLED=0 make up` to see the API with them refused.
+      CHAOS_ENABLED: "${CHAOS_ENABLED:-1}"
+      # Models beyond the priced list in agent_types.go (comma-separated).
+      # Add the model's price there too, or the cost panel reads $0 for it.
+      AGENT_ALLOWED_MODELS: "${AGENT_ALLOWED_MODELS:-}"
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     networks: [tobs]
 
   worker:
@@ -192,6 +227,9 @@ services:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-}"
+      # InvokeModel refuses a model outside the priced list, this, and the
+      # two *_MODEL values above. Same list the API checks.
+      AGENT_ALLOWED_MODELS: "${AGENT_ALLOWED_MODELS:-}"
     networks: [tobs]
 
   # The LangChain Worker is OPT-IN behind a compose profile.
@@ -218,6 +256,9 @@ services:
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-}"
+      AGENT_ALLOWED_MODELS: "${AGENT_ALLOWED_MODELS:-}"
+      # fail_tool_rate is refused unless this is 1 (agent-python/limits.py).
+      CHAOS_ENABLED: "${CHAOS_ENABLED:-1}"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -240,6 +281,10 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: lab
       HTTP_PORT: "8095"
+      # All interfaces INSIDE the container, because the lab Workers reach the
+      # controller over the Compose network. The code defaults to 127.0.0.1;
+      # host exposure is the loopback-only publish below.
+      LISTEN_ADDR: ":8095"
       # Pause a lane's load after this many minutes with no changes; 0 = never.
       # A forgotten 60/s lane once ran for two days and filled the disk.
       LAB_IDLE_PAUSE_MIN: ${LAB_IDLE_PAUSE_MIN:-30}
@@ -338,7 +383,7 @@ services:
       - ./prometheus:/etc/prometheus:ro
       - prom-data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     networks: [tobs]
 
   grafana:
@@ -346,8 +391,9 @@ services:
     container_name: tobs-grafana
     depends_on: [prometheus]
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      # Generated into demo/.env by `make`/deploy.sh; see POSTGRES_PASSWORD.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       # WITHOUT THIS, EXPLORE IS UNREACHABLE FOR EVERY ANONYMOUS VISITOR.
@@ -376,7 +422,7 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -414,7 +460,7 @@ services:
       - ./loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
       - loki-data:/loki
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:3100/ready | grep -q ready"]
       interval: 10s
@@ -424,28 +470,66 @@ services:
     networks: [tobs]
 
   # Alloy, not Promtail: Promtail is deprecated, Alloy is the supported
-  # collector. Reads container logs from the Docker socket.
+  # collector. Reads container logs through the Docker API.
+  #
+  # NOT THE RAW SOCKET. Alloy used to mount /var/run/docker.sock:ro, and `:ro`
+  # protects only the socket FILE, not the API behind it: anything that can
+  # write to that socket can POST /containers/create with Privileged and a host
+  # bind mount, which is root on the host. That primitive sat in a third-party
+  # image whose UI was published on every interface (SECURITY.md D1).
+  #
+  # Alloy now talks to docker-socket-proxy, which forwards only GET requests to
+  # the containers endpoints (list, inspect, logs) plus _ping/version, and
+  # answers 403 to everything else. The proxy is on its own internal network
+  # that only Alloy joins, so nothing else in the stack can reach it either.
   #
   # The socket mount is COMPOSE-SPECIFIC. On Kubernetes this becomes an Alloy
-  # DaemonSet reading pod logs — same Loki, different discovery.
+  # DaemonSet reading pod logs from /var/log/pods — no runtime socket at all.
+  docker-socket-proxy:
+    # Version tags are deprecated upstream as of v0.6.0; "3.4" tracks HAProxy
+    # 3.4 and is rebuilt weekly, so it is pinned by digest. Move it on purpose.
+    image: tecnativa/docker-socket-proxy:3.4@sha256:0467aabfeed03217eda01a041ac7b207d764370658c6f3e1d48a08cbe2d8204d
+    container_name: tobs-docker-socket-proxy
+    environment:
+      CONTAINERS: "1"   # GET /containers/json, /containers/{id}/json, /logs
+      # discovery.docker also reads /networks to build its network labels.
+      # With this at 0 the proxy answered 403, Alloy logged "Unable to refresh
+      # target groups" and exported ZERO targets — every log line stopped while
+      # the component still reported healthy. Measured: 0 targets -> 18.
+      NETWORKS: "1"
+      POST: "0"         # every non-GET method is refused, whatever else is on
+      # Explicitly off, though off is already the default for each.
+      IMAGES: "0"
+      EXEC: "0"
+      INFO: "0"
+      VOLUMES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+    # No ports, and not on tobs: only Alloy can reach it.
+
   alloy:
     image: grafana/alloy:${ALLOY_VERSION:-v1.5.1}
     container_name: tobs-alloy
     command:
       - run
+      # 0.0.0.0 INSIDE the container is required: Docker forwards a published
+      # port to the container's eth0, so 127.0.0.1 here would make the
+      # loopback-only publish below unreachable. Exposure is decided by the
+      # publish, which is host loopback only.
       - --server.http.listen-addr=0.0.0.0:12345
       - --storage.path=/var/lib/alloy/data
       - /etc/alloy/config.alloy
     volumes:
       - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
-      # Read-only socket: Alloy only needs to LIST containers and read logs.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       loki:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_started
     ports:
-      - "12345:12345"
-    networks: [tobs]
+      - "127.0.0.1:12345:12345"
+    networks: [tobs, docker-api]
 
   # ---------------------------------------------------------------------------
   # Workflow SLO monitor
@@ -468,7 +552,7 @@ services:
     volumes:
       - ../monitor/slo-config.demo.yaml:/etc/monitor/slo-config.yaml:ro
     ports:
-      - "9111:9111"
+      - "127.0.0.1:9111:9111"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -491,13 +575,13 @@ services:
       - ./otel/collector.yaml:/etc/otel/collector.yaml:ro
     depends_on: [tempo]
     ports:
-      - "4317:4317"
-      - "4318:4318"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
       # Prometheus scrape endpoint for the gen_ai_* agent metrics. Published so
       # `curl localhost:8889/metrics | grep gen_ai` works from the host — which
       # is the fastest way to tell "the agent is not emitting" from "Prometheus
       # is not scraping", and validate.sh uses exactly that.
-      - "8889:8889"
+      - "127.0.0.1:8889:8889"
     networks: [tobs]
 
   tempo:
@@ -508,7 +592,7 @@ services:
       - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
-      - "3200:3200"
+      - "127.0.0.1:3200:3200"
     networks: [tobs]
 
   pyroscope:
@@ -517,7 +601,7 @@ services:
     volumes:
       - pyroscope-data:/data
     ports:
-      - "4040:4040"
+      - "127.0.0.1:4040:4040"
     networks: [tobs]
 
 # Error budgets are cumulative over a 28-day window, so they only mean something
@@ -536,3 +620,8 @@ volumes:
 networks:
   tobs:
     driver: bridge
+  # Alloy <-> docker-socket-proxy only. internal: no route out, and no other
+  # service is attached, so the Docker API is not reachable from the stack.
+  docker-api:
+    driver: bridge
+    internal: true

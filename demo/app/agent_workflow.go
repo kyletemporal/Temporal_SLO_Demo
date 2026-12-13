@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -35,6 +36,29 @@ import (
 // in a lab (few replays) and severe in production (many).
 func AgentWorkflow(ctx workflow.Context, in AgentInput) (AgentResult, error) {
 	logger := workflow.GetLogger(ctx)
+
+	// The API's limits again, because the API is not the only way in: anyone
+	// who can reach the Frontend can start AgentWorkflow directly with
+	// maxIterations: 100000. Rejected, not clamped — a silently shortened run
+	// reports "max_iterations" and looks like a model that failed to converge.
+	//
+	// Constants only. The model allow-list depends on the Worker's environment,
+	// which can differ across a fleet, so it is checked in InvokeModel instead;
+	// reading it here would make replay depend on which Worker replays.
+	//
+	// Behind GetVersion because an in-flight run with maxIterations 20 would
+	// otherwise fail on replay with a non-determinism error. Old runs keep the
+	// old (uncapped) path; every new run gets the marker and the check.
+	if workflow.GetVersion(ctx, "agent-input-limits", workflow.DefaultVersion, 1) >= 1 {
+		if in.MaxIterations > maxAgentIterations {
+			return AgentResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("maxIterations %d exceeds the limit of %d", in.MaxIterations, maxAgentIterations), "bad_request", nil)
+		}
+		if len(in.Prompt) > maxPromptBytes {
+			return AgentResult{}, temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("prompt is %d bytes; the limit is %d", len(in.Prompt), maxPromptBytes), "bad_request", nil)
+		}
+	}
 
 	maxIter := in.MaxIterations
 	if maxIter <= 0 {

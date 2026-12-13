@@ -102,6 +102,8 @@ func TestClassifyLLMError(t *testing.T) {
 		{errors.New("529 overloaded_error"), "overloaded", false},
 		{errors.New("401 authentication_error: invalid x-api-key"), "auth", true},
 		{errors.New("400 invalid_request_error"), "bad_request", true},
+		{errors.New(`bad_request: unknown provider "x"`), "bad_request", true},
+		{errors.New(`bad_request: model "x" is not allowed`), "bad_request", true},
 		{errors.New("refusal: model declined"), "refusal", true},
 		{errors.New("context deadline exceeded"), "timeout", false},
 		{errors.New("503 service unavailable"), "server_error", false},

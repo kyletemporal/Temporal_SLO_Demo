@@ -19,8 +19,9 @@ finding below comes from confusing them:
 | `production/`, `cloud/`, `app-team/`, `monitor/`, `terraform/`, `aws/` | Rules, dashboards, modules and a service intended to run against real clusters. | Real environments, real data. |
 
 **The load-bearing assumption is that nobody copies `demo/` into an
-environment.** It authenticates nobody, encrypts nothing, and publishes
-fourteen ports. That is a reasonable set of choices for a lab that lives for
+environment.** It authenticates nobody and encrypts nothing. Its fifteen
+published ports are bound to `127.0.0.1` (D2), which is what makes the rest
+tolerable on a laptop. That is a reasonable set of choices for a lab that lives for
 the length of a demo, and an unreasonable one for anything else.
 
 Where a finding below says *demo-only*, it means the risk is acceptable **for a
@@ -56,21 +57,24 @@ is out of scope by design; it is single-tenant by construction.
 
 | # | Severity | Area | Finding | Fixed? |
 |---|---|---|---|---|
-| [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | Open, by design |
-| [D2](#d2) | **High** | `demo/` | 14 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | Open, by design |
+| [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | **Fixed** — read-only socket proxy on an internal network |
+| [D2](#d2) | **High** | `demo/` | 15 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | **Fixed** — loopback by default; `make up-lan` shares only Grafana (login) and the read-only Temporal UI |
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
 | [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
-| [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) | Open, by design |
-| [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | Open, partly by design |
+| [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) were literals, so the documented override did nothing | **Fixed** — required variables, generated per checkout |
+| [D12](#d12) | **High** | `demo/app`, `demo/agent-python` | `/agent` let any caller choose provider, model, effort and an unbounded iteration count (denial of wallet) | **Fixed** — limits at the API, in `AgentWorkflow`, in `InvokeModel` and in the Python Activity |
+| [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
 | [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | Open |
 | [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | Open |
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
 | [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
+| [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
 | [P8](#p8) | **Medium** | Go | Reachable standard-library and `golang.org/x/net` vulnerabilities | **Fixed** 2026-10-16 (Go 1.26 builders, x/net v0.61.0) |
-| [D7](#d7) | Low | `demo/app`, `monitor/` | No `WriteTimeout`/`IdleTimeout` on HTTP servers | Open |
-| [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | Open |
+| [D7](#d7) | Low | `demo/app`, `demo/lab`, `monitor/` | Missing HTTP server timeouts; lab controller had none at all | **Fixed** |
+| [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | **Fixed** — `127.0.0.1` |
+| [D13](#d13) | **Medium** | `demo/lab` | Lab controller: `/downstream` could pin every slot; no Host check against DNS rebinding | **Fixed** |
 | [D9](#d9) | Low | `demo/` | OTLP export is plaintext (`insecure: true`) | Open, by design |
 | [D10](#d10) | Low | `demo/` | Images pinned by tag, not by digest | Open, deliberate |
 | [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | Open |
@@ -83,46 +87,92 @@ credential-shaped string is either a documented demo default or a variable.
 
 ## 3. Findings
 
-### <a id="d1"></a>D1 — Docker socket in the Alloy container · **High** · demo-only
+### <a id="d1"></a>D1 — Docker socket in the Alloy container · **High** · **fixed**
 
-`demo/docker-compose.yml:262`
+`demo/docker-compose.yml`, service `alloy` (before the fix):
 
 ```yaml
 - /var/run/docker.sock:/var/run/docker.sock:ro
 ```
 
-Alloy uses the socket twice — `discovery.docker` to find containers and
-`loki.source.docker` to read their logs (`demo/alloy/config.alloy:8,47`).
+Alloy uses the Docker API twice — `discovery.docker` to find containers and
+`loki.source.docker` to read their logs (`demo/alloy/config.alloy`).
 
 **`:ro` is misleading here.** It makes the socket *file* read-only; it does not
 make the Docker *API* read-only. Anything that can talk to that socket can still
 `POST /containers/create` with `Privileged: true` and a host bind mount. So this
-is a **container-escape-to-root-on-host** primitive granted to a third-party
-image, and Alloy's own UI is published on port 12345 (D2).
+was a **container-escape-to-root-on-host** primitive granted to a third-party
+image, whose own UI was published on port 12345 on every interface (D2).
 
-It also reads the logs of every container in the project, and Docker's log API
-returns environment-derived output — so it is a credential-adjacent path too.
+**Fixed.** Alloy no longer mounts the socket. It talks to
+`tecnativa/docker-socket-proxy` (pinned by digest) over
+`tcp://docker-socket-proxy:2375`. The proxy:
 
-**Accepted for the lab** because Docker-socket discovery is genuinely the
-simplest way to collect Compose logs, and the README already states this is the
-Compose-specific approach. **It must not survive into a cluster.** On
-Kubernetes the equivalent is an Alloy DaemonSet reading pod logs from
-`/var/log/pods` with a read-only host path and a dedicated ServiceAccount — no
-container runtime socket. `aws/README.md` says this; it is repeated here
-because this is the finding most likely to be copied by accident.
+- allows `GET` on the containers endpoints (list, inspect, logs) and on
+  `/networks`, which `discovery.docker` needs for its labels — without it
+  discovery silently exported zero targets while reporting healthy;
+- refuses every other method and endpoint with 403 (`POST=0`);
+- sits on an `internal: true` network that only Alloy joins, so no other
+  container in the stack can reach it.
 
-If you want the lab itself hardened, put a socket proxy
-(`tecnativa/docker-socket-proxy`) in front of Alloy and allow only
-`CONTAINERS=1`, `POST=0`.
+Verified against the running proxy: `GET /containers/json` 200,
+`POST /containers/create` 403, `POST /networks/create` 403, `GET /images/json`
+403; Alloy exported 18 discovered targets through it.
+
+**What remains.** The proxy itself mounts the socket, so the proxy image is now
+the trusted component — it is small, single-purpose and digest-pinned, which is
+the point. Alloy can still read every container's logs and inspect output,
+which includes environment variables; that is inherent to log collection
+from the Docker API. **It must not survive into a cluster.** On Kubernetes the
+equivalent is an Alloy DaemonSet reading pod logs from `/var/log/pods` with a
+read-only host path and a dedicated ServiceAccount — no container runtime
+socket. `aws/README.md` says this; it is repeated here because this is the
+finding most likely to be copied by accident.
 
 ---
 
-### <a id="d2"></a>D2 — Everything is published, most of it unauthenticated · **High** · demo-only
+### <a id="d2"></a>D2 — Everything was published, most of it unauthenticated · **High** · **fixed**
 
-Fourteen ports are bound to all interfaces (Docker's default for `"host:container"`):
+Fifteen ports were bound to all interfaces (Docker's default for `"host:container"`).
+The audit of 2026-12-13 counted fifteen; this document said fourteen and its
+table left out 8889:
 
 | Port | Service | Auth |
 |---|---|---|
+| **7233** | **Temporal Frontend gRPC** | **none** |
+| **7243** | **Temporal Frontend HTTP** (Nexus callbacks) | **none** |
+| **8081** | **Order and agent API** | **none** |
+| 8080 | Temporal Web UI | none |
+| 3000 | Grafana | anonymous viewer |
+| 9090 / 3100 / 3200 / 4040 | Prometheus / Loki / Tempo / Pyroscope | none |
+| 4317 / 4318 / 8889 | OTLP ingest / collector metrics | none |
+| 12345 | Alloy UI | none |
+| 8000 / 9111 | Temporal + monitor metrics | none |
+
+Port 7233 is the serious one: the Frontend gRPC API is the full Temporal control
+plane. Anyone who can route to it can start, signal, terminate and read the
+history of every Workflow — that is, read your business payloads. Port 8081 lets
+them create Workflows without even that much.
+
+**Fixed.** `demo/docker-compose.yml` publishes every port as
+`"127.0.0.1:<port>:<port>"`. Every consumer is either on the Compose network or
+on the host, so this costs the demo nothing. The lab controller (8095) was
+already loopback-only.
+
+Sharing is an explicit opt-in: `make up-lan` adds `demo/docker-compose.lan.yml`,
+which re-publishes **only** Grafana (3000, with anonymous access turned off) and
+the Temporal UI (8080) on all interfaces. Everything that can write — 7233,
+7243, 8081, Prometheus, Loki, OTLP — stays on loopback in both modes.
+
+The Temporal UI also runs with `TEMPORAL_DISABLE_WRITE_ACTIONS=true`, so a
+visitor who reaches it can read Workflows but cannot terminate, signal, reset or
+start them. It can still read payloads: do not share a stack holding real data.
+
+**Not fixed by this:** the services are still unauthenticated *inside* the
+Compose network, so any container on `tobs` can reach 7233 and 8081. Treat a
+compromised container as a compromised stack.
+
+---|---|---|
 | **7233** | **Temporal Frontend gRPC** | **none** |
 | **7243** | **Temporal Frontend HTTP** (Nexus callbacks) | **none** |
 | **8081** | **Order API** | **none** |
@@ -209,54 +259,132 @@ anonymous users** — which is then correct, not a regression.
 
 ---
 
-### <a id="d5"></a>D5 — Default credentials · **Medium** · demo-only
+### <a id="d5"></a>D5 — Default credentials · **Medium** · **fixed**
 
-`GF_SECURITY_ADMIN_USER=admin` / `GF_SECURITY_ADMIN_PASSWORD=admin`
-(`docker-compose.yml:173`) and `POSTGRES_PASSWORD=temporal` (`:24`).
+`demo/docker-compose.yml` set `GF_SECURITY_ADMIN_USER=admin` /
+`GF_SECURITY_ADMIN_PASSWORD=admin` and Postgres `temporal` / `temporal` as
+**literals**.
 
-Appropriate for a lab, and both are overridable via environment. The risk is
-adaptation: a customer who copies the Compose file to a shared host inherits
-`admin`/`admin` on a Grafana that is now reachable. Postgres is not published,
-so it is reachable only from the Compose network.
+**This document was wrong about them.** It said both were "overridable via
+environment". They were not: a literal value in a Compose file ignores the
+shell and `.env` alike, unlike the `${VAR:-default}` image tags beside them. So
+the mitigation recommended here — override them from `.env` — silently changed
+nothing. (Found by the 2026-12-13 audit.)
 
-**Mitigation** — override both from a secret manager or `.env` (now ignored,
-per D3) before the stack leaves your machine.
+**Fixed.** The Compose file now requires them:
+
+```yaml
+POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run `make up` or scripts/ensure-env.sh ...}
+GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?...}
+```
+
+`demo/scripts/ensure-env.sh` — run by every `make` invocation and by
+`./deploy.sh` — writes random 128-bit values into `demo/.env` (mode 600,
+gitignored per D3) when they are missing, and never replaces an existing one. A
+bare `docker compose up` without them stops with that message rather than
+starting on a guessable password. The Grafana user name stays `admin` unless
+`GRAFANA_ADMIN_USER` is set.
+
+Postgres applies its password only when it initialises an empty data directory,
+so a stack created before this change keeps `temporal` inside the database and
+Temporal fails to authenticate with the new value. The script detects an
+existing `tobs-postgres` container and says to run `make reset` once.
+
+Postgres is not published, so it was reachable only from the Compose network
+even before this change.
 
 ---
 
-### <a id="d6"></a>D6 — The order API accepts anything from anyone · **Medium**
+### <a id="d6"></a>D6 — The order API accepted anything from anyone · **Medium** · partly fixed
 
-`demo/app/api.go:68-146`. Four distinct issues, in descending order:
+`demo/app/api.go`, `/orders`. As found:
 
-1. **No request body limit.** `json.NewDecoder(r.Body).Decode(&req)` reads
-   without an `http.MaxBytesReader`, so a large POST is a memory-exhaustion DoS
-   against an unauthenticated endpoint.
-2. **`OrderID` is attacker-controlled and unvalidated**, concatenated straight
-   into the Workflow ID (`workflowIDPrefix + req.OrderID`, line 89). No length
-   cap, no charset restriction. A caller chooses Workflow IDs — enough to
-   collide with, or deliberately deduplicate against, legitimate executions.
-3. **`StuckMode` disables the execution timeout** (line 113-115), remotely, with
-   no authentication. Each such call creates a Workflow that never ends. This is
-   deliberate — it is how `chaos-stuck` demonstrates the case no metric can see,
-   and the comment explains it well — but it is a remotely-triggerable unbounded
-   resource leak, and it is reachable from the network per D2.
-4. **`TaskQueue` is attacker-controlled** (line 80), so a caller can enqueue to
-   any queue, including one nobody polls.
+1. **No request body limit.** The decoder read without an `http.MaxBytesReader`.
+2. **`OrderID` was attacker-controlled and unvalidated**, concatenated straight
+   into the Workflow ID. No length cap, no charset restriction.
+3. **`StuckMode` disabled the execution timeout** remotely, with no
+   authentication — and *any* non-empty value did so, while only `parked` and
+   `retry-storm` actually stall. A typo started an ordinary order with no
+   timeout.
+4. **`TaskQueue` was attacker-controlled**, so a caller could enqueue to any
+   queue, including one nobody polls.
 
-Errors are also returned to the caller verbatim (`err.Error()`, line 125),
-disclosing internal addresses and Temporal error detail.
+**Fixed** (`demo/app/limits.go`, tested in `limits_test.go`):
 
-**This is demo code and should stay simple.** The one change worth making
-regardless is the body limit, which costs a line and removes the only issue
-here that is a straightforward DoS:
+- Body capped at 64 KiB (`/agent`: 16 KiB); over the cap is a 413.
+- `orderId`, `runId` and `taskQueue` must match `^[A-Za-z0-9_.-]{1,64}$`.
+- `activityDelayMs` 0–60000, `failureRate` 0–1, `maxAttempts` 0–100, and
+  `stuckMode` must be `""`, `parked` or `retry-storm`.
+- **Every chaos lever is refused with 403 unless `CHAOS_ENABLED=1`**:
+  `stuckMode`, `failureRate > 0`, a non-default `taskQueue`, and on `/agent`
+  `loopForever`, `failToolRate > 0` and an unknown provider. The code defaults
+  to off, so a copied handler does not ship a remote "make Workflows that never
+  end" switch; `demo/docker-compose.yml` turns it on, because breaking things is
+  what the lab is for. Refused rather than silently zeroed: a load test whose
+  chaos had been quietly stripped would report a healthy system for the wrong
+  reason.
 
-```go
-r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-```
+**Still open, by design:** the API authenticates nobody. With chaos on, anyone
+who can reach 8081 can still start never-ending Workflows. Since D2 that means
+anyone on this host. Errors are still returned verbatim on the Temporal path
+(`err.Error()`), disclosing internal addresses.
 
-Do not copy this handler into a service. If you adapt it: authenticate it,
-validate `OrderID` against `^[A-Za-z0-9_-]{1,64}$`, allow-list task queues, and
-gate `StuckMode` behind a build tag or an env flag that is off by default.
+Do not copy this handler into a service without authentication in front of it.
+
+---
+
+### <a id="d12"></a>D12 — `/agent` was a denial-of-wallet endpoint · **High** · **fixed**
+
+`demo/app/api.go` (`/agent`), `agent_workflow.go`, `agent-python/agent.py`.
+Found by the 2026-12-13 audit (H1).
+
+With a provider key set on the agent Worker, anyone who could reach 8081 could
+send any provider, model, effort, prompt and `maxIterations`. There was a
+default but **no ceiling** on iterations, and every iteration re-sends the
+whole conversation, so input tokens grow roughly quadratically. The Python
+Activity had the same gap (`recursion_limit = max_iterations * 2`, model string
+trusted), and nothing at all sits in front of it.
+
+The offline mock is the default provider, which is why this was High and not
+Critical.
+
+**Fixed**, at every place the money can be spent, not only at the edge — a
+Workflow started directly against the Frontend never passes through the API:
+
+| Limit | API (`limits.go`) | `AgentWorkflow` | `InvokeModel` | Python Activity (`limits.py`) |
+|---|---|---|---|---|
+| `maxIterations` ≤ 12 | 400 | non-retryable `bad_request` | — | `bad_request` |
+| prompt ≤ 8000 bytes | 400 | non-retryable `bad_request` | — | `bad_request` |
+| model in allow-list | 400 | — (env-dependent; see below) | non-retryable `bad_request`, before any provider call | `bad_request` |
+| provider known | 400 (chaos: allowed, no call made) | — | `bad_request` | `bad_request` |
+| `effort` known value | 400 | — | — | — |
+| `failToolRate`, `loopForever` | 403 unless `CHAOS_ENABLED=1` | — | — | 403-equivalent unless `CHAOS_ENABLED=1` |
+
+The **model allow-list** is the priced models in `agentPricing` (an unpriced
+model is costed at $0, so it is also invisible on the cost panel), plus
+`AGENT_ALLOWED_MODELS`, plus — in the Workers — their own `ANTHROPIC_MODEL` /
+`OPENAI_MODEL` defaults. It is checked in the Activity rather than the Workflow
+because it depends on the Worker's environment, and a Workflow check would make
+replay depend on which Worker replays. The iteration and prompt checks are
+constants and sit behind `GetVersion("agent-input-limits")`, so an in-flight run
+started before the change replays on the old path instead of failing with a
+non-determinism error.
+
+Two related fixes in the same change:
+
+- `classifyLLMError` / `classify_error` did not recognise the `bad_request: …`
+  errors this code raises itself (unknown provider, now disallowed model), so
+  they classified as `unknown` — **retryable** — and each was retried three
+  times. Both languages now match `bad_request`, with parity cases.
+- `InvokeModel` records a refused model under the fixed label `not_allowed`,
+  not the caller's string, so a caller cannot mint one metric series per
+  request.
+
+**Still open:** no authentication and no per-caller token budget. The limits cap
+the cost of one run; they do not cap how many runs an anonymous caller starts.
+That is what loopback binding (D2) is for in the lab, and what authentication
+must be for anything else. Provider keys are still passed as container
+environment variables.
 
 ---
 
@@ -464,21 +592,72 @@ every image build. Both together:
 
 ---
 
+### <a id="p9"></a>P9 — Mutable refs where code runs with privilege · **Medium** · **fixed**
+
+Found by the 2026-12-13 audit (M12, M17).
+
+- **GitHub Actions** were pinned by tag (`actions/checkout@v4`), and
+  `ludeeus/action-shellcheck` by `@master`. A moved tag or branch runs
+  arbitrary code in CI. Every `uses:` is now a full commit SHA with the
+  release in a comment (`@11d5960… # v4.4.0`), resolved from each action's
+  latest release in the same major. The shellcheck action moved from `master`
+  to release 2.0.0; `master` was two commits ahead, touching only its own
+  tests and README.
+- **`aws/eks-selfhosted/scripts/cloudshell.sh`** cloned `main` and ran
+  Terraform, Helm and kubectl with the console user's credentials — admin on
+  the account, cluster-admin afterwards. A force-push to `main` was account
+  compromise for the next person to run `up`. It now defaults to a pinned
+  commit (`PINNED_REF`), fetches it by SHA, and refuses to run if `HEAD` is not
+  exactly that commit. A branch or tag in `REPO_REF` is refused unless
+  `ALLOW_MUTABLE_REF=1`.
+
+The CI `hygiene` job fails if any `uses:` is not a 40-hex SHA with a version
+comment, or if `PINNED_REF` is not a full SHA.
+
+**Still open.** The README's `curl` fetches the script itself from `main`;
+pin the URL to a reviewed SHA to close that too (the README says so). The
+Terraform, Helm and kubectl checksums come from the same origin as the
+binaries, so they detect corruption, not a compromised release host; HashiCorp's
+signed `SHA256SUMS.sig` is not yet verified. Bump `PINNED_REF` deliberately,
+in its own reviewed change.
+
+---
+
 ### Low-severity findings
 
-<a id="d7"></a>**D7 — Missing HTTP server timeouts.** `demo/app/api.go:151`,
-`demo/app/profiling.go:45` and `monitor/cmd/monitor/main.go:91` set
-`ReadHeaderTimeout` but no `WriteTimeout` or `IdleTimeout`. Slow readers hold
-connections and goroutines indefinitely. `ReadHeaderTimeout` — the one that
-blocks Slowloris — is present, which is why this is Low. Add `WriteTimeout:
-30s`, `IdleTimeout: 120s`.
+<a id="d7"></a>**D7 — Missing HTTP server timeouts · fixed.** `demo/app/api.go` and
+`monitor/cmd/monitor/main.go` set only `ReadHeaderTimeout`; the lab controller
+used bare `http.ListenAndServe`, with no timeouts at all. All three now set
+read-header, read, write and idle timeouts. Where a handler legitimately runs
+long it lifts its own write deadline with `http.ResponseController` — the
+lab's `/api/stream` (SSE) and `/downstream` — rather than the server running
+without one. The monitor's `/metrics` also caps in-flight scrapes at 10 with a
+20 s handler timeout. The pprof listener deliberately has no `WriteTimeout`
+(`/debug/pprof/profile?seconds=N` refuses any N above it); it is bounded by
+being loopback-only (D8).
 
-<a id="d8"></a>**D8 — pprof binds `0.0.0.0` in-container.**
-`demo/app/api.go:36` and `worker.go:29` call
-`startPprofServer("0.0.0.0:" + env("PPROF_PORT", "6060"))`. Port 6060 is
-correctly **not** published, and the code comments say so — but any container on
-the `tobs` network can still reach it, and heap profiles can contain live
-payload data. Bind `127.0.0.1:6060`; `docker compose exec` still works.
+<a id="d8"></a>**D8 — pprof bound `0.0.0.0` in-container · fixed.**
+`demo/app/api.go` and `worker.go` called
+`startPprofServer("0.0.0.0:" + env("PPROF_PORT", "6060"))`. 6060 was never
+published, but any container on `tobs` — and on Kubernetes, any pod without a
+NetworkPolicy — could pull heap profiles (payloads, prompts, the API key on the
+K8s Worker) or pin a CPU with `/debug/pprof/profile`. It now binds
+`127.0.0.1` (override with `PPROF_ADDR`); `docker compose exec` and
+`kubectl port-forward` both still reach it.
+
+<a id="d13"></a>**D13 — Lab controller input and origin · Medium · fixed.**
+`demo/lab/controller.go`. Found by the 2026-12-13 audit (M2, M3).
+`GET /downstream?lane=go&ms=2147483647` held a downstream slot for 24 days,
+and the limiter's `sync.Cond` wait could not be abandoned, so callers who had
+gone away stayed queued. `ms` is now validated to 0–60000 (the same bound the
+lane config uses) and the limiter is channel-based, so a cancelled request
+leaves the queue immediately. Separately, the JSON-only rule on mutating routes
+blocks cross-site form posts but not **DNS rebinding**, where the attacker's
+page becomes same-origin with `127.0.0.1:8095`; the controller now answers only
+to `localhost`, `127.0.0.1`, `::1`, `lab-controller` and `LAB_ALLOWED_HOSTS`,
+and returns 421 otherwise. It also defaults to listening on `127.0.0.1`
+(`LISTEN_ADDR`); Compose sets `:8095` because the Workers reach it over the
+Compose network. Still unauthenticated: anyone on this host can drive it.
 
 <a id="d9"></a>**D9 — Plaintext OTLP.** `demo/otel/collector.yaml:90` sets
 `tls.insecure: true` for the Tempo exporter. Compose-network-internal, so
@@ -510,10 +689,10 @@ remove the read-only flag).
 Ordered by consequence, not effort.
 
 - [ ] **Do not deploy `demo/`.** Take the rules, dashboards and `monitor/`; leave the Compose file.
-- [ ] Remove the Docker socket mount; use an Alloy DaemonSet reading pod logs (D1).
-- [ ] Bind every published port to `127.0.0.1`, or run the stack on an isolated network (D2).
+- [ ] Use an Alloy DaemonSet reading pod logs, never a runtime socket (D1). The demo now goes through a read-only socket proxy; a cluster should not need even that.
+- [x] Bind every published port to `127.0.0.1` (D2). Done in `demo/`; do the same in anything you adapt from it.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
-- [ ] Replace `admin`/`admin` and the Postgres password from a secret manager (D5).
+- [ ] Source the Grafana and Postgres passwords from a secret manager (D5). The demo generates them into `.env`; a shared host needs real secret storage.
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).
 - [ ] Add TLS + credentials to the monitor, and `ca-certificates` to its image (P1).
 - [ ] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
