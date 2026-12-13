@@ -83,6 +83,9 @@ is out of scope by design; it is single-tenant by construction.
 | [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | Open |
 | [D14](#d14) | **Medium** | `demo/` | Unauthenticated write and control paths into Prometheus, Loki and the collector | **Partly fixed** — lifecycle API off; remote-write and Loki push kept, loopback-only |
 | [D15](#d15) | **Medium** | `demo/` | Logs reached Loki unredacted; span redaction was a three-key denylist; Tempo took OTLP directly | **Fixed** — log redaction in Alloy, pattern redaction in the collector, Tempo gRPC only |
+| [P12](#p12) | **Medium** | all clients | Temporal and OTLP clients had no TLS or API-key option; the monitor's `cloud` kind could not authenticate | **Fixed** for the agent, lab and monitor clients; `nsctl.sh` and the Go demo app remain plaintext-only |
+| [D16](#d16) | Low | `demo/app`, `demo/lab` | Raw Temporal, provider and decoder error text returned to anonymous callers | **Fixed** |
+| [D17](#d17) | Low | `demo/agent-python` | Tool-failure rate was a process-wide global set by each request | **Fixed** — per-run `ContextVar` |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -776,6 +779,26 @@ secrets in the first place.
 
 ---
 
+### <a id="p12"></a>P12 — Clients that could only speak plaintext · **Medium** · mostly fixed
+
+Found by the 2026-12-13 audit (M5). Every client here dialled Temporal with an
+address and nothing else. That is right for the Compose network (D9) and wrong
+for what people copy: pointing the Python agent at Temporal Cloud or an mTLS
+cluster meant editing code, and an `https://` OTLP endpoint was silently
+downgraded by a hard-coded `insecure=True`.
+
+**Python agent Worker** (`demo/agent-python/worker.py`): `TEMPORAL_API_KEY`,
+`TEMPORAL_TLS`, `TEMPORAL_TLS_CA`, `TEMPORAL_TLS_CERT`/`_KEY`,
+`TEMPORAL_TLS_SERVER_NAME`. An API key turns TLS on; an API key with
+`TEMPORAL_TLS=false` is **refused at start-up**, not warned about. OTLP is
+plaintext only for an `http://` endpoint. `test_runtime.py` covers the six
+cases in the image.
+
+Plaintext is still the default everywhere, because the Compose Frontend is
+plaintext.
+
+---
+
 ### Low-severity findings
 
 <a id="d7"></a>**D7 — Missing HTTP server timeouts · fixed.** `demo/app/api.go` and
@@ -836,6 +859,29 @@ any NetworkPolicy restricting egress to Temporal and the collector, and a
 writable `emptyDir` at `/tmp` (with `readOnlyRootFilesystem: true`, a Go process
 that needs scratch space will fail at runtime, and the tempting "fix" is to
 remove the read-only flag).
+
+<a id="d16"></a>**D16 — Raw error text to anonymous callers · fixed.** With
+`wait:true`, `/orders` and `/agent` returned `err.Error()` from `run.Get`: the
+whole failure chain, including provider error bodies (request ids, org and
+model names) and Temporal addresses (audit L3). They now return a class
+(`workflow failed: <ApplicationError type>`, `workflow timed out`, …) and the
+Workflow ID; the detail is logged server-side under that ID.
+`public_errors_test.go` asserts that a secret-shaped failure never reaches the
+body, through the real handler. Reverting the change fails it.
+
+<a id="d17"></a>**D17 — Per-process chaos knob · fixed.** The LangChain
+Activity assigned a module global `_fail_tool_rate` on entry, so with 50
+concurrent Activities the last starter set the failure rate for every run in
+flight (audit L10). It is a `ContextVar` now; LangChain copies the context
+into the thread that runs a sync tool. Measured in the image: a chaos run at
+rate 1.0 and a concurrent clean run failed 50/50 and 0/50. The knob was
+already gated on `CHAOS_ENABLED=1` (D12).
+
+**Request-controlled model label · already closed by D12.** The audit's L11
+(a caller-chosen model string minting a metric series per request) cannot
+happen since D12: both entry points refuse a provider outside
+`anthropic`/`openai` and a model outside the allow-list before anything is
+recorded, and the Go side labels a refused model `not_allowed`.
 
 ---
 

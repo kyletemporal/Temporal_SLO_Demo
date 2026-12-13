@@ -166,7 +166,7 @@ func newAPIHandler(c client.Client, defaultQueue, agentQueue string) *http.Serve
 			// 503 rather than 500: a failure here usually means the Temporal
 			// Frontend rejected the request (throttling, unavailable), which
 			// is a dependency problem, not an application bug.
-			writeJSON(w, http.StatusServiceUnavailable, startResponse{Error: err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, startResponse{Error: startFailed("order", opts.ID, err)})
 			return
 		}
 
@@ -179,7 +179,7 @@ func newAPIHandler(c client.Client, defaultQueue, agentQueue string) *http.Serve
 		if req.Wait {
 			var result string
 			if err := run.Get(ctx, &result); err != nil {
-				resp.Error = err.Error()
+				resp.Error = publicError("order", run.GetID(), err)
 				writeJSON(w, http.StatusOK, resp)
 				return
 			}
@@ -244,7 +244,7 @@ func newAPIHandler(c client.Client, defaultQueue, agentQueue string) *http.Serve
 
 		run, err := c.ExecuteWorkflow(ctx, opts, AgentWorkflow, req.AgentInput)
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, agentResponse{Error: err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, agentResponse{Error: startFailed("agent", opts.ID, err)})
 			return
 		}
 
@@ -257,7 +257,7 @@ func newAPIHandler(c client.Client, defaultQueue, agentQueue string) *http.Serve
 		if req.Wait {
 			var result AgentResult
 			if err := run.Get(ctx, &result); err != nil {
-				resp.Error = err.Error()
+				resp.Error = publicError("agent", run.GetID(), err)
 				writeJSON(w, http.StatusOK, resp)
 				return
 			}

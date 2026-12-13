@@ -36,6 +36,7 @@ different shape in the data, not as a second dashboard.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -84,7 +85,13 @@ class AgentReply:
 # tool-call panel aggregates across both languages instead of splitting.
 # ---------------------------------------------------------------------------
 
-_fail_tool_rate = 0.0
+# Per-run, not per-process (audit L10). This was a module global that each
+# Activity assigned on entry, so with 50 concurrent Activities the last starter
+# set the failure rate for every run in flight: one chaos request made every
+# other caller's tools fail. A ContextVar is per-Activity, and LangChain copies
+# the context into the thread it runs a sync tool on, so the tools below read
+# the value of the run that called them.
+_fail_tool_rate: contextvars.ContextVar[float] = contextvars.ContextVar("fail_tool_rate", default=0.0)
 
 
 @tool
@@ -121,7 +128,8 @@ def _maybe_fail(name: str) -> None:
     """Injected tool failure. Raises so LangChain hands the error back to the
     model as a tool message — the model then sees the failure and adapts, and
     the adaptation costs tokens. That extra spend is the thing worth watching."""
-    if _fail_tool_rate > 0 and random.random() < _fail_tool_rate:
+    rate = _fail_tool_rate.get()
+    if rate > 0 and random.random() < rate:
         telemetry.record_tool_call(name, "error")
         raise RuntimeError(f"tool {name} is unavailable")
 
@@ -229,8 +237,6 @@ def _build_model(provider: str, model: str):
 
 @activity.defn
 async def run_langchain_agent(req: AgentRequest) -> AgentReply:
-    global _fail_tool_rate
-
     # Limits first, before anything is billed. Nothing in front of this
     # Activity validates its input — LangChainAgentWorkflow is started directly
     # against the Frontend — so this is the only place they can live. Same
@@ -253,7 +259,7 @@ async def run_langchain_agent(req: AgentRequest) -> AgentReply:
         telemetry.record_agent_run(AGENT_NAME, "error", "bad_request", 0)
         raise ApplicationError(str(exc), type="bad_request", non_retryable=True) from exc
 
-    _fail_tool_rate = checked.fail_tool_rate
+    _fail_tool_rate.set(checked.fail_tool_rate)
     provider, model = checked.provider, checked.model
 
     callback = GenAITelemetryCallback(provider, model)

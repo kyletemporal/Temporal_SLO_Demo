@@ -345,11 +345,11 @@ agent-py-test: ## Verify the Python worker agrees with the Go worker (cost, taxo
 	@# test_limits.py has no dependencies, so it always runs on the host.
 	@cd agent-python && python3 test_limits.py
 	@if python3 -c "import opentelemetry.exporter.otlp.proto.grpc.metric_exporter" 2>/dev/null; then \
-		cd agent-python && python3 test_parity.py; \
+		cd agent-python && python3 test_parity.py && python3 test_runtime.py; \
 	else \
 		echo "==> OTel Python packages not on this host — running in the image"; \
 		docker compose --profile langchain run --rm --no-deps \
-			--entrypoint python agent-worker-langchain test_parity.py; \
+			--entrypoint sh agent-worker-langchain -c 'python test_parity.py && python test_runtime.py'; \
 	fi
 
 .PHONY: agent-test
