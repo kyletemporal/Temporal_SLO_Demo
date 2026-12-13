@@ -1,0 +1,52 @@
+# CODEOWNERS — who must review what.
+#
+# Audit finding L36: there was no CODEOWNERS file, and much of this repo is
+# written with an AI assistant (see CLAUDE.md, SECURITY.md D4). For changes to
+# ports, auth, credentials, CI, images, IAM and IaC, a required human review is
+# the control, and the repo could not show one existed.
+#
+# THIS FILE ONLY ASSIGNS REVIEWERS. It enforces nothing until branch protection
+# on `main` turns on "Require review from Code Owners". That is a repository
+# setting, not a file, and it is not changed by this commit. A sole owner cannot
+# approve their own pull request, so turning it on requires a second reviewer.
+#
+# Handles are the current owner's. Draft PR #7 (transfer-prep) proposes the
+# @temporalio team layout for after the transfer; resolve the two when it lands.
+# An unresolvable handle silently assigns nobody.
+#
+# The LAST matching pattern wins, so specific paths come after the default.
+
+*                                   @kyletemporal
+
+# Security posture and the disclosure policy.
+/SECURITY.md                        @kyletemporal
+/CODEOWNERS                         @kyletemporal
+
+# CI, dependency automation and anything that runs with repository tokens.
+/.github/                           @kyletemporal
+
+# What a container can reach and with which credentials: published ports,
+# the Docker socket proxy, generated passwords, images.
+/demo/docker-compose.yml            @kyletemporal
+/demo/docker-compose.lan.yml        @kyletemporal
+/demo/scripts/ensure-env.sh         @kyletemporal
+/demo/deploy.sh                     @kyletemporal
+Dockerfile                          @kyletemporal
+/.hadolint.yaml                     @kyletemporal
+
+# Input limits and the chaos gate on the unauthenticated demo API.
+/demo/app/limits.go                 @kyletemporal
+/demo/agent-python/limits.py        @kyletemporal
+
+# Telemetry pipeline: redaction, ingest endpoints, datasource access.
+/demo/alloy/                        @kyletemporal
+/demo/otel/                         @kyletemporal
+/demo/loki/                         @kyletemporal
+/demo/tempo/                        @kyletemporal
+/demo/prometheus/                   @kyletemporal
+/demo/grafana/provisioning/         @kyletemporal
+
+# Infrastructure as code that touches real accounts, and the script that runs
+# it with admin credentials.
+/terraform/                         @kyletemporal
+/aws/                               @kyletemporal
