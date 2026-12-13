@@ -60,7 +60,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | **Fixed** — read-only socket proxy on an internal network |
 | [D2](#d2) | **High** | `demo/` | 15 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | **Fixed** — loopback by default; `make up-lan` shares only Grafana (login) and the read-only Temporal UI |
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
-| [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
+| [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | **Switch** — `GRAFANA_ANONYMOUS`, on for loopback, forced off by `make up-lan`; boards read-only |
 | [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) were literals, so the documented override did nothing | **Fixed** — required variables, generated per checkout |
 | [D12](#d12) | **High** | `demo/app`, `demo/agent-python` | `/agent` let any caller choose provider, model, effort and an unbounded iteration count (denial of wallet) | **Fixed** — limits at the API, in `AgentWorkflow`, in `InvokeModel` and in the Python Activity |
 | [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
@@ -223,7 +223,7 @@ depth.
 
 ---
 
-### <a id="d4"></a>D4 — Anonymous Grafana can query every datasource · **Medium** · demo-only
+### <a id="d4"></a>D4 — Anonymous Grafana can query every datasource · **Medium** · demo-only, now a switch
 
 `demo/docker-compose.yml` runs Grafana with `GF_AUTH_ANONYMOUS_ENABLED=true`,
 and this assessment's own session added `GF_USERS_VIEWERS_CAN_EDIT=true`.
@@ -237,25 +237,32 @@ it restores Explore — and Explore is a general-purpose query console.
 So an unauthenticated visitor can run arbitrary PromQL, LogQL and TraceQL. The
 consequence is not "they can see charts", it is:
 
-- **Loki holds raw log lines with no redaction.** `demo/alloy/config.alloy`
-  extracts a level and a service and ships the rest of the line verbatim. The
+- **Loki holds application log lines.** `demo/alloy/config.alloy` now redacts
+  known secret shapes and emails (D15), but ships the rest verbatim. The
   golden-signals board deliberately surfaces WorkflowIDs and RunIDs, because
   those are the only route from "something is stuck" to an execution. Anything
   the application logs is readable.
 - **Tempo holds spans.** Payload attributes *are* redacted at the collector
   (`demo/otel/collector.yaml`, `attributes/redact` drops `temporalPayloads`,
-  `temporalWorkflowInput`, `temporalWorkflowResult`) — a good control, and worth
-  noting that **logs have no equivalent**.
+  `temporalWorkflowInput`, `temporalWorkflowResult` and, since D15, any
+  secret-shaped key).
 
 Combined with D2 this means: reach the laptop, read the business identifiers.
 
-**Mitigation** — for anything beyond a local demo, turn anonymous off and let
-Explore follow from a real login:
+**What changed (2026-12-13 audit, M7).** Both flags are now one switch,
+`GRAFANA_ANONYMOUS` (default `true`). The audit asked for default-off; the
+default stays on because D2 now binds 3000 to loopback, so "anonymous" means
+"whoever is at this laptop", and turning it off by default would break every
+trace link for the person the demo is for. To turn both off:
 
-```yaml
-GF_AUTH_ANONYMOUS_ENABLED: "false"
-# GF_USERS_VIEWERS_CAN_EDIT is then unnecessary — logged-in Editors have Explore.
+```bash
+GRAFANA_ANONYMOUS=false make up       # or set it in demo/.env
 ```
+
+`make up-lan` forces both off whatever the variable says. The dashboard
+provider is now `allowUiUpdates: false` and `disableDeletion: true`: every
+board is generated, and nobody, admin included, can save over or delete one
+from the UI.
 
 `scripts/validate.sh` §9 checks the permission is present, so if you disable
 anonymous access that check will report the trace links as unreachable **for

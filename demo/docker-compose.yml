@@ -400,7 +400,12 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       # Generated into demo/.env by `make`/deploy.sh; see POSTGRES_PASSWORD.
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      # Anonymous Viewer is a switch, not a literal (audit M7). It defaults ON
+      # because every port is loopback-only (SECURITY.md D2), so "anonymous"
+      # means "you, on this laptop", and because it is what keeps the trace
+      # links working without a login (below). `GRAFANA_ANONYMOUS=false make up`
+      # turns both it and viewers_can_edit off; `make up-lan` forces them off.
+      GF_AUTH_ANONYMOUS_ENABLED: "${GRAFANA_ANONYMOUS:-true}"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       # WITHOUT THIS, EXPLORE IS UNREACHABLE FOR EVERY ANONYMOUS VISITOR.
       #
@@ -416,9 +421,10 @@ services:
       # viewers_can_edit is the narrow fix — it adds the explorer role to
       # Viewer. It permits editing in the UI, but nothing here is persisted:
       # dashboards are provisioned read-only from disk, so an edit lasts until
-      # the page is reloaded. Making anonymous an Editor would be the heavier
-      # alternative and buys nothing extra.
-      GF_USERS_VIEWERS_CAN_EDIT: "true"
+      # the page is reloaded (provider.yml sets allowUiUpdates: false, so not
+      # even an admin can save over a generated board). Making anonymous an
+      # Editor would be the heavier alternative and buys nothing extra.
+      GF_USERS_VIEWERS_CAN_EDIT: "${GRAFANA_ANONYMOUS:-true}"
       GF_USERS_DEFAULT_THEME: dark
       # Land on the Temporal overview instead of Grafana's stock welcome page.
       # This is a PATH INSIDE THE CONTAINER, not a dashboard UID — pointing it
