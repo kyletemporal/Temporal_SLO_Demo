@@ -66,7 +66,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
 | [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | **Partly fixed** — CA bundle added; TLS/credentials still open |
-| [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | Open |
+| [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | **Fixed** — committed for every root; CI inits with `-lockfile=readonly` |
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
 | [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
@@ -485,6 +485,22 @@ should be committed.
 
 **Fix** — remove the `**/.terraform.lock.hcl` line and commit the lock files.
 
+**Fixed** (audit M13). Both ignore rules are gone and every root — the twelve
+under `terraform/` and `aws/` — has a committed lock file with `h1:` hashes for
+`linux_amd64`, `linux_arm64`, `darwin_arm64` and `darwin_amd64`. CI runs
+`terraform init -lockfile=readonly`, so a missing lock or a provider change
+without `terraform providers lock` fails the build. The CI Terraform version is
+pinned to 1.15.8, the version `cloudshell.sh` installs.
+
+Still open: module sources (`terraform-aws-modules/*`) are range-pinned
+(`~>`), and lock files do not cover modules. To change a provider:
+
+```bash
+terraform init -upgrade
+terraform providers lock -platform=linux_amd64 -platform=linux_arm64 \
+  -platform=darwin_arm64 -platform=darwin_amd64
+```
+
 ---
 
 ### <a id="p3"></a>P3 — `*.tfvars` was not gitignored · **Medium** · **fixed**
@@ -701,7 +717,7 @@ Ordered by consequence, not effort.
 - [ ] Source the Grafana and Postgres passwords from a secret manager (D5). The demo generates them into `.env`; a shared host needs real secret storage.
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).
 - [ ] Add TLS + credentials to the monitor (P1). `ca-certificates` is now in its image.
-- [ ] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
+- [x] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
 - [ ] Encrypt and lock the Terraform state backend; restrict who can read it (P4).
 - [ ] Make `external_id` required on the export sink (P5).
 - [ ] Narrow the Nexus callback allow-list and disable insecure callbacks (D11).

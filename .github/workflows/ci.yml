@@ -260,6 +260,8 @@ jobs:
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
+          # Pinned, not "latest": the same version cloudshell.sh installs.
+          terraform_version: 1.15.8
       - name: fmt
         run: terraform fmt -check -recursive
       - name: validate every root module
@@ -272,13 +274,17 @@ jobs:
           fail=0
           for d in $(find terraform aws -name '*.tf' -not -path '*/.terraform/*' -not -path '*/modules/*' -exec dirname {} \; | sort -u); do
             echo "== $d"
-            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate) || fail=1
+            # -lockfile=readonly: the committed .terraform.lock.hcl must
+            # already cover every provider. A root without one, or a provider
+            # change without `terraform providers lock`, fails here instead of
+            # resolving whatever the registry serves today (SECURITY.md P2).
+            (cd "$d" && terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform validate) || fail=1
           done
           exit $fail
       - name: terraform test (mocked AWS provider)
         working-directory: aws/eks-selfhosted/terraform
         run: |
-          if [ -d tests ]; then terraform init -backend=false -input=false >/dev/null && terraform test; fi
+          if [ -d tests ]; then terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform test; fi
 
   parity:
     name: Go/Python GenAI contract parity
