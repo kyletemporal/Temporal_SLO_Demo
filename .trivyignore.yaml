@@ -1,0 +1,20 @@
+# Accepted Trivy findings, each with the reason and a date it must be
+# re-justified by. CI's `iac` and `images` jobs fail on anything else at HIGH
+# or CRITICAL. An expired entry stops ignoring, so the build goes red until
+# someone reviews it — that is the point of the date. Format:
+# https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml
+misconfigurations:
+  - id: AWS-0040
+    # aws/eks-selfhosted: the EKS API endpoint is public on purpose, so the
+    # README's laptop and CloudShell flows can reach it, and is restricted to
+    # admin_cidrs, which now refuses anything wider than a /24 (SECURITY.md
+    # P17). Private-only needs a VPN or bastion this example does not ship.
+    statement: Public endpoint restricted to admin_cidrs (/24 or narrower)
+    expired_at: 2027-06-13
+  - id: AWS-0104
+    # Node group egress to 0.0.0.0/0: nodes pull images from ECR and Docker
+    # Hub, call the AWS APIs and reach Temporal and the telemetry backends,
+    # all through NAT. Pod-level egress is narrowed by the opt-in
+    # NetworkPolicies (P17); the node security group cannot know pod intent.
+    statement: Nodes need NAT egress; pod egress narrowed by NetworkPolicy
+    expired_at: 2027-06-13

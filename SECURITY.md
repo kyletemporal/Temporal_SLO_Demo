@@ -92,6 +92,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P15](#p15) | **Medium** | `terraform/modules/self-serve-observability` | Tenant strings spliced into PromQL, LogQL and dashboard JSON; a team could target another team's namespace | **Fixed** — strict validation, `jsonencode()`, platform-owned `allowed_namespaces` |
 | [P16](#p16) | Low | `terraform/` | Rotation expiries unvalidated; team tfvars could grant account Admin; `http://` codec server accepted | **Fixed** |
 | [P17](#p17) | **Medium** | `aws/eks-selfhosted` | Frontend open to every pod, no NetworkPolicy, no PSA; /16 API allowlist; DB password in argv; root smoke-test Job; state bucket trusted if it existed | **Partly fixed** — opt-in NetworkPolicies, PSA baseline, /24 floor, hardened Jobs, bucket owner checks; no mTLS or authorizer |
+| [P18](#p18) | **Medium** | CI | Narrow secret regex only; checkout tokens persisted; no job timeouts; no IaC scanning; no SBOM | **Fixed** |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -1078,6 +1079,33 @@ below is offline.
 Checks: kubeconform v0.8.0 `-strict` (11/11 manifests, including the rendered
 Jobs), `terraform test` (EKS 7/7, with a /16 negative case), and shellcheck
 0.11.0. The cloudshell.sh bucket logic was exercised with a stubbed `aws`.
+
+<a id="p18"></a>**P18 — CI gaps · fixed.** Audit L16, L17, L35, M16 (SBOM).
+- **Secrets in history** (L16). A `secrets` job runs gitleaks v8.30.1
+  (pinned by digest) over every commit with `fetch-depth: 0`. The hygiene
+  regex knew five patterns. Run locally first: 80 commits, no leaks. The
+  only working-tree hits were the ignored, generated `demo/.env` and a
+  downloaded module cache. `.gitignore` now covers key and credential
+  files (`*.pem`, `*.key`, `*.p12`, `kubeconfig*`, `id_rsa*`, `.netrc`, …);
+  `git ls-files -ci` confirms no tracked file is newly ignored. **Also
+  do:** enable GitHub secret scanning and push protection on the repository
+  (a setting, not a file).
+- **Tokens and timeouts** (L17). Every `actions/checkout` sets
+  `persist-credentials: false`, so the job token is not left in
+  `.git/config` for later steps. No job pushes or fetches. Every job has a
+  `timeout-minutes`.
+- **IaC scanning** (L35). An `iac` job runs `trivy config` (HIGH/CRITICAL,
+  blocking) over Terraform, Kubernetes, Dockerfiles and Compose, plus
+  kubeconform `-strict`. It found two, both deliberate in the upstream EKS
+  module (public endpoint restricted to `admin_cidrs`; node NAT egress).
+  They are accepted in `.trivyignore.yaml` with reasons and an expiry of
+  2027-06-13, after which the build goes red until someone re-justifies
+  them. Verified: exit 0 with the file, exit 1 without.
+- **SBOM** (M16). The `images` job writes a CycloneDX SBOM per image from
+  the same tarball Trivy scanned and uploads it as an artifact for 30 days.
+  Checked on the `demo/app` image: CycloneDX 1.7, 85 components. Images are
+  not published, so there is nothing to sign yet; cosign belongs with a
+  publish step if one is ever added.
 
 ---
 
