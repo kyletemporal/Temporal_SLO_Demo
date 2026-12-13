@@ -47,7 +47,22 @@ ok "docker $(docker version --format '{{.Server.Version}}'), compose $(docker co
 # Credentials first: docker-compose.yml requires them and has no literal
 # defaults. Generates only what is missing; never replaces a value.
 bash scripts/ensure-env.sh || die "could not write credentials to .env"
-[ -f .env ] && set -a && . ./.env && set +a
+# Read .env as DATA, not as a script (audit L18). `. ./.env` executes it, so a
+# value like $(...) or a stray command line ran with your shell's privileges.
+# Only KEY=VALUE lines are taken; surrounding quotes are stripped, nothing is
+# expanded. Compose reads the same file with the same literal semantics.
+if [ -f .env ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+      if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then val="${BASH_REMATCH[1]}"; fi
+      export "$key=$val"
+    else
+      printf "    skip  .env: a line that is not KEY=VALUE\n" >&2
+    fi
+  done < .env
+fi
 TEMPORAL_VERSION="${TEMPORAL_VERSION:-1.27.4}"
 ok "Temporal ${TEMPORAL_VERSION}  (override: TEMPORAL_VERSION=x.y.z ./deploy.sh --clean)"
 

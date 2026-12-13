@@ -133,14 +133,21 @@ ns-list: ## List Namespaces
 	@bash scripts/tctl.sh ns list
 
 .PHONY: ns-create
+# Make variables reach recipes through the ENVIRONMENT ("$$NS_NAME"), never by
+# text substitution ("$(NAME)"): substituted text is re-parsed by the shell, so
+# NAME='x"; rm -rf ~; "' would run (audit L18). Same for the JSON bodies below,
+# which are built by json.dumps rather than by pasting values between quotes.
+ns-create: export NS_NAME = $(NAME)
+ns-create: export NS_RETENTION = $(or $(RETENTION),72h)
 ns-create: ## Create a Namespace: make ns-create NAME=payments [RETENTION=168h]
-	@test -n "$(NAME)" || { echo "usage: make ns-create NAME=<namespace> [RETENTION=168h]"; exit 2; }
-	@bash scripts/tctl.sh ns create "$(NAME)" --retention "$(or $(RETENTION),72h)"
+	@test -n "$$NS_NAME" || { echo "usage: make ns-create NAME=<namespace> [RETENTION=168h]"; exit 2; }
+	@bash scripts/tctl.sh ns create "$$NS_NAME" --retention "$$NS_RETENTION"
 
 .PHONY: ns-delete
+ns-delete: export NS_NAME = $(NAME)
 ns-delete: ## Delete a Namespace AND every history in it: make ns-delete NAME=payments
-	@test -n "$(NAME)" || { echo "usage: make ns-delete NAME=<namespace>"; exit 2; }
-	@bash scripts/tctl.sh ns delete "$(NAME)"
+	@test -n "$$NS_NAME" || { echo "usage: make ns-delete NAME=<namespace>"; exit 2; }
+	@bash scripts/tctl.sh ns delete "$$NS_NAME"
 
 .PHONY: nexus-list
 nexus-list: ## List Nexus Endpoints
@@ -278,8 +285,10 @@ chaos-nde-stop: ## Restore the normal Worker after chaos-nde
 # the effect scales with the RATIO of pollers to offered work, not with either
 # number alone.
 .PHONY: chaos-poller-flood
+chaos-poller-flood: export FLOOD_WORKERS = $(or $(WORKERS),20)
+chaos-poller-flood: export FLOOD_DURATION = $(or $(DURATION),10m)
 chaos-poller-flood: ## [8] Poller flood — healthy fleet, collapsing poll success rate
-	bash scripts/chaos-poller-flood.sh $(or $(WORKERS),20) $(or $(DURATION),10m)
+	bash scripts/chaos-poller-flood.sh "$$FLOOD_WORKERS" "$$FLOOD_DURATION"
 
 .PHONY: chaos-poller-flood-reset
 chaos-poller-flood-reset: ## REQUIRED cleanup for [8] — back to 1 Worker
@@ -296,22 +305,27 @@ chaos-poller-flood-reset: ## REQUIRED cleanup for [8] — back to 1 Worker
 # pass PROVIDER=anthropic (or openai).
 # -----------------------------------------------------------------------------
 .PHONY: agent
+agent: export AGENT_PROMPT = $(or $(PROMPT),Where is order order-42 and what will it cost to ship to Bristol?)
+agent: export AGENT_PROVIDER = $(or $(PROVIDER),mock)
 agent: ## Run one agent execution and print the result. PROVIDER=anthropic|openai|mock
-	@curl -s -X POST localhost:8081/agent \
-		-H 'content-type: application/json' \
-		-d '{"prompt":"$(or $(PROMPT),Where is order order-42 and what will it cost to ship to Bristol?)","provider":"$(or $(PROVIDER),mock)","wait":true}' \
+	@python3 -c 'import json,os; print(json.dumps({"prompt": os.environ["AGENT_PROMPT"], "provider": os.environ["AGENT_PROVIDER"], "wait": True}))' \
+		| curl -s -X POST localhost:8081/agent -H 'content-type: application/json' --data-binary @- \
 		| python3 -m json.tool
 
 .PHONY: agent-demo
+agent-demo: export DEMO_RUNS = $(or $(RUNS),20)
+agent-demo: export DEMO_PROVIDER = $(or $(PROVIDER),mock)
 agent-demo: ## Populate every panel on the AI agent board (~20 runs, mock provider)
-	@bash scripts/agent-demo.sh $(or $(RUNS),20) $(or $(PROVIDER),mock)
+	@bash scripts/agent-demo.sh "$$DEMO_RUNS" "$$DEMO_PROVIDER"
 
 .PHONY: agent-runaway
+agent-runaway: export RUNAWAY_PROVIDER = $(or $(PROVIDER),mock)
+agent-runaway: export RUNAWAY_MAX_ITER = $(or $(MAX_ITER),8)
 agent-runaway: ## The runaway agent: loops to the cap, spends money, NO alert fires
 	@echo "==> starting 5 agents that never converge"
 	@for i in 1 2 3 4 5; do \
-		curl -s -X POST localhost:8081/agent -H 'content-type: application/json' \
-			-d "{\"prompt\":\"runaway $$i\",\"provider\":\"$(or $(PROVIDER),mock)\",\"loopForever\":true,\"maxIterations\":$(or $(MAX_ITER),8)}" >/dev/null; \
+		RUN=$$i python3 -c 'import json,os; print(json.dumps({"prompt": "runaway " + os.environ["RUN"], "provider": os.environ["RUNAWAY_PROVIDER"], "loopForever": True, "maxIterations": int(os.environ["RUNAWAY_MAX_ITER"])}))' \
+		| curl -s -X POST localhost:8081/agent -H 'content-type: application/json' --data-binary @- >/dev/null; \
 	done
 	@echo "==> watch the AI agent board:"
 	@echo "    Loop depth p99         climbs to the cap"

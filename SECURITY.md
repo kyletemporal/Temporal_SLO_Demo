@@ -94,6 +94,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P17](#p17) | **Medium** | `aws/eks-selfhosted` | Frontend open to every pod, no NetworkPolicy, no PSA; /16 API allowlist; DB password in argv; root smoke-test Job; state bucket trusted if it existed | **Partly fixed** — opt-in NetworkPolicies, PSA baseline, /24 floor, hardened Jobs, bucket owner checks; no mTLS or authorizer |
 | [P18](#p18) | **Medium** | CI | Narrow secret regex only; checkout tokens persisted; no job timeouts; no IaC scanning; no SBOM | **Fixed** |
 | [D21](#d21) | Low | `demo/k6`, `demo/scripts` | k6 load test could send an API key in plaintext and drive any address; community dashboards cloned from upstream HEAD | **Fixed** |
+| [D22](#d22) | Low | `demo/`, `app-team/` | Make and env values spliced into shell, JSON and PromQL; `.env` sourced as a script | **Fixed** |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -1125,6 +1126,26 @@ Audit L19, L20.
   only row, graph, text and timeseries, and none of the markers. Tested: a
   plugin panel and a script payload are refused (exit 4); the real fetch
   writes the same two dashboards as before.
+
+<a id="d22"></a>**D22 — Values spliced into shell, JSON and PromQL · fixed.** Audit
+L18. These are operator inputs, so this is a footgun rather than a remote
+hole, but they are the documented interface.
+- **Makefile.** `ns-create`, `ns-delete`, `chaos-poller-flood`, `agent`,
+  `agent-demo` and `agent-runaway` take values through target-specific
+  `export`, as `"$$VAR"`, never as `"$(VAR)"`, which the shell re-parses.
+  JSON bodies are built with `json.dumps`. Tested: a `NAME` containing
+  `"; touch …; "` arrives as data and runs nothing.
+- **`deploy.sh`** reads `.env` as `KEY=VALUE` data instead of sourcing it.
+  Tested: `$(…)`, backticks and a bare command line in `.env` stay literal
+  or are skipped. The real generated `.env` loads both 32-character secrets.
+- **`scale-benchmark.sh`**: `DURATION`, `WARMUP`, `RATE` and `WORKERS` must
+  be numbers. `$(( ))` evaluates array subscripts, so `DURATION='a[$(id)]m'`
+  would have run `id`.
+- **`app-team/scripts/configure.sh` and `conformance-check.sh`**: namespace
+  and task queue must match `^[A-Za-z0-9._/-]{1,255}$` before they become
+  PromQL label literals. Tested: `ns"} or vector(1) #` and `q\` are refused.
+`tctl.sh` already quoted with `printf %q`, and `configure.sh` already passed
+values via the environment; both are unchanged.
 
 ---
 
