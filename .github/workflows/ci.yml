@@ -343,6 +343,8 @@ jobs:
           python3 test_limits.py
           # TLS/API-key options and the per-run failure knob (needs LangChain).
           python3 test_runtime.py
+          # Lab Python Worker settings: URL scheme, LANE, TLS/API key. No deps.
+          python3 ../lab/pyworker/test_labsettings.py
           # agent.py imports limits.py; a missing COPY in the Dockerfile or a
           # broken import shows up here instead of as a crash-looping Worker.
           python3 -c "import agent, workflow"

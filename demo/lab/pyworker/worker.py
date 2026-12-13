@@ -37,16 +37,28 @@ from temporalio.runtime import (
 )
 from temporalio.worker import Worker
 
+from labsettings import (
+    parse_controller,
+    temporal_connect_kwargs,
+    validate_lane,
+    warn_if_plaintext,
+)
 from labworkflow import LabWorkflow
 
-LANE = os.environ.get("LANE", "python")
+# Validated at import: a bad value stops the Worker at start-up with a clear
+# message instead of surfacing later as a malformed request (audit I4).
+LANE = validate_lane(os.environ.get("LANE", "python"))
 # Read from the installed package, not hard-coded: the string here said 1.34.0
 # and would have kept saying it after the SDK moved.
 from importlib.metadata import version as _pkg_version
 _SDK_VERSION = _pkg_version("temporalio")
 
-CONTROLLER = os.environ.get("CONTROLLER_URL", "http://lab-controller:8095")
+_CTL = parse_controller(os.environ.get("CONTROLLER_URL", "http://lab-controller:8095"))
+CONTROLLER = _CTL.base
 TEMPORAL = os.environ.get("TEMPORAL_ADDRESS", "temporal:7233")
+# TLS and API key are optional; plaintext stays the default for the Compose
+# lab (audit M5). An API key over plaintext is refused in labsettings.
+CONNECT_KWARGS = temporal_connect_kwargs(dict(os.environ))
 # The lab runs in its own Namespace so its deliberate bottlenecks never spend
 # the demo app's SLO budgets (see labNamespace in ../controller.go).
 NAMESPACE = os.environ.get("TEMPORAL_NAMESPACE", "lab")
@@ -210,9 +222,11 @@ def http_json(method: str, url: str, body: dict | None = None):
 async def downstream(ms: int) -> None:
     """Real HTTP to the controller's fake dependency, on the event loop, so a
     queued call costs a slot and no thread."""
-    host, port = CONTROLLER.removeprefix("http://").split(":")
-    reader, writer = await asyncio.open_connection(host, int(port))
-    writer.write(f"GET /downstream?lane={LANE}&ms={ms} HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+    # Host and port come from the parsed URL, not string splitting: the old
+    # split(":") broke on https:// and on IPv6 literals.
+    reader, writer = await asyncio.open_connection(
+        _CTL.host, _CTL.port, ssl=(_CTL.scheme == "https") or None)
+    writer.write(f"GET /downstream?lane={LANE}&ms={int(ms)} HTTP/1.0\r\nHost: {_CTL.host}\r\n\r\n".encode())
     await writer.drain()
     status = await reader.readline()
     writer.close()
@@ -259,7 +273,8 @@ class LabWorker:
         the old Worker kept running with the old options. Go has the same shape
         of fix: client.NewClientFromExisting per Worker.
         """
-        client = await Client.connect(TEMPORAL, namespace=NAMESPACE, runtime=self.runtime)
+        client = await Client.connect(TEMPORAL, namespace=NAMESPACE, runtime=self.runtime,
+                                      **CONNECT_KWARGS)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(c["actSlots"], 1))
         worker = Worker(
             client,
@@ -334,6 +349,7 @@ class LabWorker:
 
 
 async def main() -> None:
+    warn_if_plaintext(TEMPORAL, CONNECT_KWARGS)
     buffer = MetricBuffer(100_000, duration_format=MetricBufferDurationFormat.SECONDS)
     runtime = Runtime(telemetry=TelemetryConfig(metrics=buffer))
     lab = LabWorker(runtime, Telemetry(buffer))

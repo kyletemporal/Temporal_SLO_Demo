@@ -37,6 +37,29 @@ class TuningFlagTest {
   }
 
   @Test
+  void hugeValuesAreRejectedNotOomKilled() throws Exception {
+    // Before the ceilings, activitySlots=200000 passed validation; each busy slot is a ~1 MB
+    // platform thread outside the heap, so the pod OOM-loops instead of reporting a bad flag.
+    for (String[] kv :
+        new String[][] {
+          {"activitySlots", "2001"},
+          {"workflowTaskSlots", "2001"},
+          {"activityTaskPollers", "65"},
+          {"workflowTaskPollers", "65"},
+          {"maxWorkflowThreads", "5001"},
+        }) {
+      TuningFlag f = TuningFlag.parse("{\"mode\":\"MANUAL\",\"" + kv[0] + "\":" + kv[1] + "}");
+      assertTrue(any(f.validate(SDK).errors, "exceeds the ceiling"), kv[0] + "=" + kv[1]);
+    }
+    // At the ceiling is still allowed.
+    TuningFlag ok =
+        TuningFlag.parse(
+            "{\"mode\":\"MANUAL\",\"activitySlots\":2000,\"activityTaskPollers\":64,"
+                + "\"maxWorkflowThreads\":5000,\"stickyCacheSize\":100}");
+    assertTrue(ok.validate(SDK).ok(), ok.validate(SDK).errors.toString());
+  }
+
+  @Test
   void oneWorkflowPollerBecomesTwo() {
     TuningFlag f = new TuningFlag();
     f.workflowTaskPollers = 1;

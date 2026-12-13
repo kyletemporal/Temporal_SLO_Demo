@@ -131,6 +131,10 @@ public final class TuningFlag {
     }
   }
 
+  static final int MAX_POLLERS = 64;
+  static final int MAX_SLOTS = 2000;
+  static final int MAX_WORKFLOW_THREADS = 5000;
+
   public Check validate(String sdkVersion) {
     Check c = new Check();
     if (mode == null) {
@@ -158,6 +162,28 @@ public final class TuningFlag {
     }
     if (!c.ok()) return c;
 
+    // Hard ceilings (audit L12). Only the controller clamped values; a flag read from a file or
+    // ConfigMap took any positive number. Each busy slot and each Workflow thread is a platform
+    // thread (about 1 MB of stack, outside the heap, so -Xmx does not bound it), and one typo such
+    // as activitySlots=200000 OOM-kills the pod into a crash loop. The ceilings sit well above
+    // anything the lab's presets use (pollers 64, slots 1000, threads 5000 in the controller).
+    for (Object[] p :
+        new Object[][] {
+          {"workflowTaskPollers", workflowTaskPollers, MAX_POLLERS},
+          {"activityTaskPollers", activityTaskPollers, MAX_POLLERS},
+          {"workflowTaskSlots", workflowTaskSlots, MAX_SLOTS},
+          {"activitySlots", activitySlots, MAX_SLOTS},
+          {"maxWorkflowThreads", maxWorkflowThreads, MAX_WORKFLOW_THREADS},
+        }) {
+      if ((int) p[1] > (int) p[2]) {
+        c.errors.add(
+            p[0] + "=" + p[1] + " exceeds the ceiling of " + p[2] + ": each is a platform thread"
+                + " (about 1 MB of stack outside the heap). Raise the ceiling in TuningFlag only"
+                + " after sizing container memory for it.");
+      }
+    }
+    if (!c.ok()) return c;
+
     if (workflowTaskPollers == 1) {
       c.warnings.add(
           "workflowTaskPollers=1 is raised to 2 by the SDK: Java alternates its WFT pollers"
@@ -180,7 +206,7 @@ public final class TuningFlag {
               + "): each cached Workflow parks a thread, so the cache can never fill. Expect"
               + " temporal_sticky_cache_thread_forced_eviction and replays.");
     }
-    if (activitySlots > 2000) {
+    if (activitySlots > 1000) {
       c.warnings.add(
           "activitySlots="
               + activitySlots

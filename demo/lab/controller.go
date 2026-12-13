@@ -296,6 +296,10 @@ type laneState struct {
 	dropped atomic.Int64 // starts skipped because this lane's client was saturated
 	sem     chan struct{}
 	ds      *limiter
+	// One /api/burst in flight per lane (audit L5). Each call fires up to
+	// 2000 starts outside the load loop's rate, so concurrent calls
+	// multiplied — the auto-pause only ever stopped the Enabled loop.
+	bursting atomic.Bool
 	// Last time a person changed this lane (config, preset, burst), and why
 	// the controller paused it, if it did.
 	touchedAt  time.Time
@@ -373,6 +377,10 @@ func runController() {
 
 	mux := http.NewServeMux()
 	ui, _ := fs.Sub(uiFS, "ui")
+	csp, err := buildCSP(ui)
+	if err != nil {
+		log.Fatalf("content security policy: %v", err)
+	}
 	mux.Handle("/", http.FileServer(http.FS(ui)))
 	mux.HandleFunc("/api/config", c.handleConfig) // GET for Workers; POST is guarded inside
 	mux.HandleFunc("/api/report", mutating(c.handleReport))
@@ -394,7 +402,7 @@ func runController() {
 	// write deadline for themselves (see those handlers).
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           hostGuard(allowedHosts(), mux),
+		Handler:           hostGuard(allowedHosts(), securityHeaders(csp, mux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -514,8 +522,10 @@ func (c *controller) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var cfg LaneConfig
+		r.Body = http.MaxBytesReader(w, r.Body, maxReportBytes)
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			// Not err.Error(): a fixed message for the caller (audit L3).
+			http.Error(w, "invalid JSON body", http.StatusBadRequest)
 			return
 		}
 		if err := validate(&cfg); err != nil {
@@ -630,8 +640,14 @@ func (c *controller) handlePreset(w http.ResponseWriter, r *http.Request) {
 
 func (c *controller) handleReport(w http.ResponseWriter, r *http.Request) {
 	var rep WorkerReport
+	r.Body = http.MaxBytesReader(w, r.Body, maxReportBytes)
 	if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, "report too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
 	}
 	ls, ok := c.lanes[rep.Lane]
@@ -639,8 +655,17 @@ func (c *controller) handleReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown lane", http.StatusBadRequest)
 		return
 	}
+	if !workerIDPattern.MatchString(rep.WorkerID) {
+		http.Error(w, "workerId must match "+workerIDPattern.String(), http.StatusBadRequest)
+		return
+	}
 	now := time.Now()
 	ls.mu.Lock()
+	if !admitWorker(ls, rep.WorkerID, now) {
+		ls.mu.Unlock()
+		http.Error(w, "too many Workers reporting on this lane", http.StatusTooManyRequests)
+		return
+	}
 	ls.reports[rep.WorkerID] = rep
 	ls.seenAt[rep.WorkerID] = now
 	h := append(ls.history[rep.WorkerID], counterPoint{now, rep.Counters})
@@ -663,11 +688,16 @@ func (c *controller) handleBurst(w http.ResponseWriter, r *http.Request) {
 	}
 	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
 	n = max(1, min(n, 2000))
+	if !ls.bursting.CompareAndSwap(false, true) {
+		http.Error(w, "a burst is already running on this lane", http.StatusTooManyRequests)
+		return
+	}
 	ls.mu.Lock()
 	cfg := ls.cfg
 	ls.touchedAt = time.Now() // someone is using the lane: restart the idle clock
 	ls.mu.Unlock()
 	go func() {
+		defer ls.bursting.Store(false)
 		for i := 0; i < n; i++ {
 			c.start(l, ls, cfg)
 		}
@@ -732,11 +762,14 @@ func (c *controller) start(l string, ls *laneState, cfg LaneConfig) {
 // -----------------------------------------------------------------------------
 
 func (c *controller) statsLoop(l string, ls *laneState) {
+	var errLog logOnChange
 	for range time.Tick(time.Second) {
 		wf := QueueStats{Pollers: c.pollers(l, enumspb.TASK_QUEUE_TYPE_WORKFLOW)}
 		act := QueueStats{Pollers: c.pollers(l, enumspb.TASK_QUEUE_TYPE_ACTIVITY)}
-		if err := c.promQueue(l, &wf, &act); err != nil {
-			wf.Err, act.Err = err.Error(), err.Error()
+		err := c.promQueue(l, &wf, &act)
+		errLog.report("lane "+l+": queue metrics", err)
+		if err != nil {
+			wf.Err, act.Err = errMetricsUnavailable, errMetricsUnavailable
 		}
 		ls.mu.Lock()
 		ls.wf, ls.act = wf, act
@@ -848,12 +881,14 @@ func (c *controller) healthLoop() {
 		"respond": `histogram_quantile(0.95, sum by (le) (rate(service_latency_bucket{` +
 			`operation=~"RespondActivityTaskCompleted|RespondWorkflowTaskCompleted"}[1m])))`,
 	}
+	var errLog logOnChange
 	for range time.Tick(2 * time.Second) {
 		var h ServerHealth
+		var qerr error
 		for k, q := range queries {
 			m, err := promQuery(c.prom, q)
 			if err != nil {
-				h.Err = err.Error()
+				h.Err, qerr = errMetricsUnavailable, err
 				break
 			}
 			switch k {
@@ -863,6 +898,7 @@ func (c *controller) healthLoop() {
 				h.RespondP95 = m[""]
 			}
 		}
+		errLog.report("server health metrics", qerr)
 		c.healthMu.Lock()
 		c.health = h
 		c.healthMu.Unlock()
@@ -1229,6 +1265,24 @@ func (c *controller) handleStream(w http.ResponseWriter, r *http.Request) {
 	// A stream runs for as long as the page is open, so it is exempt from the
 	// server's WriteTimeout — which would otherwise end every stream after
 	// 30 s and leave the UI reconnecting in a loop.
+	ch := make(chan []byte, 4)
+	c.subsMu.Lock()
+	if len(c.subs) >= maxStreamSubscribers {
+		c.subsMu.Unlock()
+		// 503 rather than 429: EventSource retries on its own, and the
+		// Retry-After keeps a reconnect loop to one try every 10 s.
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, "too many live viewers", http.StatusServiceUnavailable)
+		return
+	}
+	c.subs[ch] = struct{}{}
+	c.subsMu.Unlock()
+	defer func() {
+		c.subsMu.Lock()
+		delete(c.subs, ch)
+		c.subsMu.Unlock()
+	}()
+
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1239,15 +1293,6 @@ func (c *controller) handleStream(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "event: history\ndata: %s\n\n", hist)
 	fl.Flush()
 
-	ch := make(chan []byte, 4)
-	c.subsMu.Lock()
-	c.subs[ch] = struct{}{}
-	c.subsMu.Unlock()
-	defer func() {
-		c.subsMu.Lock()
-		delete(c.subs, ch)
-		c.subsMu.Unlock()
-	}()
 	for {
 		select {
 		case b := <-ch:

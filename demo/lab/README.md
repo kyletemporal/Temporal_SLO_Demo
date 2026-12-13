@@ -23,6 +23,11 @@ starts/s × 300 Activities ran for two days: 2.4M Workflows, 14.6 GB in
 Postgres, then a full Docker disk. Postgres died in WAL replay, and the lane
 spent 43 h counting 1.9M start errors against a dead server.
 
+**One burst at a time per lane.** A second **Burst** while one is still
+starting returns 429. The live view allows 16 open tabs (503 beyond that).
+Both bound what one caller can do to an unauthenticated controller
+(SECURITY.md D18).
+
 **It runs in its own Temporal Namespace, `lab`,** which the controller registers
 on startup. That is what keeps it out of the demo app's SLOs: the demo's
 application-tier SLIs (`worker_task_delivery`, `workflow_completion`) are

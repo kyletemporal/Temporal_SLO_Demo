@@ -86,6 +86,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P12](#p12) | **Medium** | all clients | Temporal and OTLP clients had no TLS or API-key option; the monitor's `cloud` kind could not authenticate | **Fixed** for the agent, lab and monitor clients; `nsctl.sh` and the Go demo app remain plaintext-only |
 | [D16](#d16) | Low | `demo/app`, `demo/lab` | Raw Temporal, provider and decoder error text returned to anonymous callers | **Fixed** |
 | [D17](#d17) | Low | `demo/agent-python` | Tool-failure rate was a process-wide global set by each request | **Fixed** — per-run `ContextVar` |
+| [D18](#d18) | **Medium** | `demo/lab` | Lab controller: unbounded stream subscribers, report bodies, worker IDs and bursts; internal URL echoed to viewers; innerHTML sinks and no CSP | **Fixed** |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -794,6 +795,12 @@ downgraded by a hard-coded `insecure=True`.
 plaintext only for an `http://` endpoint. `test_runtime.py` covers the six
 cases in the image.
 
+**Lab Python Worker** (`demo/lab/pyworker`): the same variables and the same
+refusal, in `labsettings.py`, with dependency-free tests run in CI.
+**Lab Java Worker**: warns at start-up when it dials a non-local address in
+plaintext. The Go lab controller and Worker stay plaintext-only; they exist to
+talk to the Compose Frontend.
+
 Plaintext is still the default everywhere, because the Compose Frontend is
 plaintext.
 
@@ -882,6 +889,49 @@ already gated on `CHAOS_ENABLED=1` (D12).
 happen since D12: both entry points refuse a provider outside
 `anthropic`/`openai` and a model outside the allow-list before anything is
 recorded, and the Go side labels a refused model `not_allowed`.
+
+<a id="d18"></a>**D18 — Lab controller resource bounds and browser headers · fixed.**
+Audit L4, L5, L13 and the lab part of L3. The controller is unauthenticated
+and loopback-only (D13); these bound what one local caller or a bad Worker can
+make it do.
+
+- `/api/stream` allows 16 subscribers, then 503 with `Retry-After`. Each one
+  costs a full history marshal per tick.
+- `/api/report` takes at most 64 KiB, a validated `workerId`, and 32 Workers
+  per lane. Expired seats are reclaimed, so a restarted Worker is never
+  locked out.
+- `/api/burst` allows one burst in flight per lane, then 429. Concurrent
+  calls used to multiply the 2000-start clamp, and the idle auto-pause
+  (added after a lane filled the disk) stops only the rate loop.
+- The public snapshot says "server metrics unavailable" instead of the raw
+  Prometheus error, which carried its internal URL. The detail is logged once
+  when the failure starts and once when it clears. Malformed bodies get a
+  fixed message.
+- The UI inserts preset titles and diagnosis lines as text, not HTML. Every
+  response carries a CSP whose `script-src` is the SHA-256 of the page's
+  inline script, computed from the embedded file at start-up so it cannot
+  drift. It also sends `nosniff`, `no-referrer` and `X-Frame-Options: DENY`.
+  `style-src` keeps `'unsafe-inline'` for `style=""` attributes; CSS cannot
+  run code.
+
+Verified on an isolated network with 300 Python and 20 Java Workflows, all
+completed. A second burst got 429, a bad `workerId` 400, a 100 KiB report
+413, and the stream carried no `prometheus:9090`. **Not verified in a real
+browser:** a unit test proves the served hash matches the page's script, but
+nobody has loaded the page under the policy.
+
+<a id="d19"></a>**D19 — Java tuning flag ceilings · fixed.** The flag
+accepted any positive value (audit L12). Each busy slot and Workflow thread
+is a platform thread with about 1 MB of stack outside the heap, so one typo in
+a ConfigMap OOM-killed the pod into a crash loop. Now more than 64 pollers,
+2000 slots or 5000 Workflow threads is a validation error. `TuningFlagTest`
+has 12 tests, run in the image build.
+
+<a id="d20"></a>**D20 — Python lab Worker settings · fixed.** `CONTROLLER_URL`
+must be http or https, with host and port only, and `LANE` must match
+`^[a-z0-9-]{1,32}$` (audit I4). Before, `urlopen` would follow `file:`, and a
+newline in `LANE` went straight into a raw HTTP request line. Both are
+operator-set, so this guards against a bad deploy, not a remote attacker.
 
 ---
 
