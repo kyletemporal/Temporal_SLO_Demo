@@ -338,7 +338,9 @@ jobs:
       - name: test_parity.py
         working-directory: demo/agent-python
         run: |
-          pip install --quiet -r requirements.txt
+          # The same hash-checked lock the image installs (audit M14).
+          pip install --quiet --require-hashes --no-deps -r requirements.lock
+          pip install --quiet --require-hashes --no-deps -r ../lab/pyworker/requirements.lock
           python3 test_parity.py
           python3 test_limits.py
           # TLS/API-key options and the per-run failure knob (needs LangChain).
@@ -354,6 +356,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Python locks agree with the direct pins
+        # The images install requirements.lock with --require-hashes (audit
+        # M14). A pin edited in requirements.txt without a re-lock would be
+        # silently ignored by the build; fail instead.
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          bad = 0
+          for d in ("demo/agent-python", "demo/lab/pyworker"):
+              norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+              lock = {norm(m[0]): m[1] for m in re.findall(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)", open(f"{d}/requirements.lock").read(), re.M)}
+              for name, ver in re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", open(f"{d}/requirements.txt").read(), re.M):
+                  if lock.get(norm(name)) != ver:
+                      print(f"{d}: requirements.txt pins {name}=={ver}, lock has {lock.get(norm(name))}")
+                      bad += 1
+          sys.exit(1 if bad else 0)
+          PY
       - name: no unresolved transfer placeholders
         # These mark decisions that must be made before the repo is published
         # under the org — support posture, disclosure routing, CODEOWNERS

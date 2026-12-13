@@ -25,8 +25,15 @@ WORKDIR /app
 
 # Requirements first so the dependency layer caches independently of the source.
 # Without this split every edit to agent.py re-resolves the whole LangChain tree.
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+#
+# The LOCK file, not requirements.txt, and every hash required (audit M14).
+# requirements.txt pins 8 direct packages; LangChain pulls ~50 more, which were
+# resolved fresh at every build, so two builds a month apart could differ and a
+# compromised release of any of them would install silently. --require-hashes
+# also rejects anything not in the lock; --no-deps stops pip resolving past it.
+# Re-lock: see the header of requirements.txt.
+COPY requirements.lock .
+RUN pip install --require-hashes --no-deps -r requirements.lock
 
 # test_parity.py rides along deliberately. It is the only way to run the
 # contract check on a host without the OTel Python packages installed — which
