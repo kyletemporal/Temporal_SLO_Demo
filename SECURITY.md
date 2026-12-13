@@ -612,6 +612,18 @@ every image build. Both together:
 `govulncheck` inside `golang:1.26-alpine` (the images' own toolchain):
 **`demo/app` 0, `monitor` 0.** Images rebuilt and the stack re-verified.
 
+**Regressed, then re-fixed 2026-12-13.** The non-blocking stdlib gate and a
+missing module let it drift again: govulncheck v1.11.0 found reachable
+third-party advisories in **every** Go module — `go.opentelemetry.io/otel`,
+`otel/sdk`, `otel/trace` (GO-2026-6974, GO-2026-6975) in `demo/app`;
+`golang.org/x/net` (GO-2026-7052) in all four; and in `tools/k6protoset`, which
+CI never scanned, `x/net` v0.48.0 and `grpc` v1.79.3 (GO-2026-6611, -6612,
+-6603, -6617, -6348, -6061). `main`'s own CI was already red on it. Bumped to
+OTel v1.47.0, `x/net` v0.64.0, `grpc` v1.83.1. Inside `golang:1.26-alpine`
+(go1.26.12): **0 reachable in all four modules**, stdlib included. The k6
+protoset rebuilds byte-identical. CI now scans `tools/k6protoset` and fails on
+stdlib findings too (see the CI gates change).
+
 ---
 
 ### <a id="p9"></a>P9 — Mutable refs where code runs with privilege · **Medium** · **fixed**
