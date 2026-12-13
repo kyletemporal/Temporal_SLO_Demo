@@ -29,6 +29,10 @@ logarithmic in the search range and independent of how many executions exist —
 verified against 8,868 closed executions in 49 count queries, and unit-tested to
 confirm 1k and 100k datasets cost identically.
 
+Against Temporal Cloud or a TLS cluster, add `-api-key-env TEMPORAL_API_KEY`
+(the variable's *name*), or `-tls-cert`/`-tls-key` for mTLS, and `-tls-ca` for a
+private CA. The generated config carries the same settings.
+
 Output is a starter `slo-config.yaml` with budgets at 3× observed p99, every one
 marked `TODO`, with the raw percentiles retained as comments. **Derived numbers
 must not become alert thresholds without a human agreeing to them.**
@@ -63,6 +67,16 @@ It ships in the demo stack:
 cd ../demo && ./deploy.sh
 curl -s localhost:9111/metrics | grep temporal_slo_
 ```
+
+`/metrics` listens on `127.0.0.1:9111` unless `-listen` says otherwise; the
+container opts in with `-listen=:9111`. It is unauthenticated and names every
+workflow type, queue and budget, so keep it off anything wider than the scrape
+network.
+
+To reach Cloud or a cluster with frontend TLS, set `deployment.tls` and
+`deployment.api_key_env` (see [`DESIGN.md` §6](DESIGN.md#6-config)).
+Plaintext stays the default for local clusters, and the first log line says
+which transport is in use.
 
 Config is `slo-config.demo.yaml`, which is **reviewed**. The generated
 `slo-config.generated.yaml` is deliberately *rejected* at load time while it

@@ -28,6 +28,7 @@ import (
 	"go.temporal.io/sdk/client"
 
 	"github.com/temporal-slo-demo/monitor/internal/config"
+	"github.com/temporal-slo-demo/monitor/internal/connect"
 	"github.com/temporal-slo-demo/monitor/internal/counter"
 	"github.com/temporal-slo-demo/monitor/internal/metrics"
 	"github.com/temporal-slo-demo/monitor/internal/monitor"
@@ -36,7 +37,11 @@ import (
 func main() {
 	var (
 		cfgPath = flag.String("config", "slo-config.yaml", "path to SLO config")
-		listen  = flag.String("listen", ":9111", "address for /metrics and /healthz")
+		// Loopback by default: /metrics names every workflow type, task queue,
+		// budget and compliance figure, unauthenticated. A container or pod
+		// must opt in to all interfaces (demo/docker-compose.yml passes
+		// -listen=:9111) and is then reachable only on its own network.
+		listen  = flag.String("listen", "127.0.0.1:9111", "address for /metrics and /healthz")
 		pace    = flag.Duration("pace", 100*time.Millisecond, "delay between Visibility queries")
 		address = flag.String("address", "", "Temporal address (overrides config)")
 	)
@@ -61,11 +66,19 @@ func main() {
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	m := metrics.New(reg)
 
-	c, err := client.Dial(client.Options{
-		HostPort:  cfg.Deployment.Address,
-		Namespace: cfg.Deployment.Namespace,
-		Logger:    log,
-	})
+	opts, err := connect.Options(cfg.Deployment, os.Getenv)
+	if err != nil {
+		log.Error("client options", "error", err)
+		os.Exit(1)
+	}
+	opts.Logger = log
+	// Say which transport is in use, never the key. Plaintext is a legitimate
+	// choice on a local cluster, but it should be visible in the first log line
+	// rather than discovered later.
+	log.Info("connecting to Temporal", "address", cfg.Deployment.Address, "kind", cfg.Deployment.Kind,
+		"tls", cfg.Deployment.TLS.Enabled, "mtls", cfg.Deployment.TLS.CertFile != "",
+		"api_key", cfg.Deployment.APIKeyEnv != "")
+	c, err := client.Dial(opts)
 	if err != nil {
 		log.Error("connecting to Temporal", "address", cfg.Deployment.Address, "error", err)
 		os.Exit(1)

@@ -210,6 +210,13 @@ deployment:
   namespace: default
   address: temporal:7233
   stuck_detection: auto            # auto | reported_problems | fallback
+  tls:                             # optional; plaintext when omitted
+    enabled: true
+    ca_file: /etc/temporal/ca.pem  # private CA; omit for the system bundle (Cloud)
+    cert_file: /etc/temporal/client.pem   # mTLS: both or neither
+    key_file: /etc/temporal/client.key
+    server_name: frontend.example.internal
+  api_key_env: TEMPORAL_API_KEY    # the variable's NAME; requires tls.enabled
 defaults:
   poll_interval: 60s
   window_poll_interval: 600s
@@ -224,6 +231,13 @@ workflow_types:
     owner: team-orders
     phase_attribute: null
 ```
+
+Validation refuses, at load time: `kind: cloud` without TLS and a credential
+(API key or client certificate); an API key over plaintext; any `tls.*` file
+setting without `tls.enabled` (it would be silently ignored); an API key
+written where its variable name belongs. Names and task queues must match
+`^[A-Za-z0-9_.:/-]{1,255}$`, because they are spliced into Visibility queries.
+Bounds: at most 8 buckets, each 1–100; budget and `slo_window` at most 366d.
 
 Adding a workflow type to the SLO program is a config edit. Never a code change.
 

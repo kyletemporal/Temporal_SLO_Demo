@@ -65,7 +65,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D12](#d12) | **High** | `demo/app`, `demo/agent-python` | `/agent` let any caller choose provider, model, effort and an unbounded iteration count (denial of wallet) | **Fixed** — limits at the API, in `AgentWorkflow`, in `InvokeModel` and in the Python Activity |
 | [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
-| [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | **Partly fixed** — CA bundle added; TLS/credentials still open |
+| [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | **Fixed** — CA bundle; TLS, mTLS and API key from config; `kind: cloud` refused without them |
 | [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | **Fixed** — committed for every root; CI inits with `-lockfile=readonly` |
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
@@ -87,6 +87,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D16](#d16) | Low | `demo/app`, `demo/lab` | Raw Temporal, provider and decoder error text returned to anonymous callers | **Fixed** |
 | [D17](#d17) | Low | `demo/agent-python` | Tool-failure rate was a process-wide global set by each request | **Fixed** — per-run `ContextVar` |
 | [D18](#d18) | **Medium** | `demo/lab` | Lab controller: unbounded stream subscribers, report bodies, worker IDs and bursts; internal URL echoed to viewers; innerHTML sinks and no CSP | **Fixed** |
+| [P13](#p13) | Low | `monitor/` | Listened on all interfaces; Visibility quoting missed `\`; budget-derive spliced server names into YAML; config had no upper bounds | **Fixed** |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -447,7 +448,7 @@ answer where the version allows it. See `demo/docs/NEXUS.md`.
 
 ---
 
-### <a id="p1"></a>P1 — The monitor cannot talk to a secured cluster · **Medium**
+### <a id="p1"></a>P1 — The monitor cannot talk to a secured cluster · **Medium** · **fixed**
 
 `monitor/cmd/monitor/main.go:64`:
 
@@ -478,8 +479,18 @@ same-network-only and say so in its runbook.
 **CA bundle: fixed** (audit M10). `monitor/Dockerfile` now installs
 `ca-certificates` and builds with the same `-mod=readonly -trimpath` flags as
 `demo/app`. Verified: `/etc/ssl/certs/ca-certificates.crt` present in the
-image, process runs as uid 10001. The TLS and credential options are still
-open.
+image, process runs as uid 10001.
+
+**TLS and credentials: fixed** (audit M5, 2026-12-13). `deployment.tls` (CA
+file, client cert and key, server name) and `deployment.api_key_env`
+configure the Temporal client. The config holds the environment variable's
+**name**, never the key. Validation refuses `kind: cloud` without TLS and a
+credential, an API key over plaintext, and TLS file settings that would be
+ignored because `tls.enabled` is off. `InsecureSkipVerify` is never set; a
+private CA goes in `ca_file`. Plaintext stays the default for a local
+self-hosted cluster, and the first log line names the transport in use.
+budget-derive takes the same settings as flags. The TLS paths are covered by
+unit tests only: nothing here runs a TLS Frontend to dial.
 
 ---
 
@@ -933,6 +944,31 @@ must be http or https, with host and port only, and `LANE` must match
 newline in `LANE` went straight into a raw HTTP request line. Both are
 operator-set, so this guards against a bad deploy, not a remote attacker.
 
+<a id="p13"></a>**P13 — Monitor exposure and input handling · fixed.** Audit
+L6–L9.
+
+- **Listen address.** `/metrics` is unauthenticated and names every
+  workflow type, task queue, budget and compliance figure. The `-listen`
+  default is now `127.0.0.1:9111`, so a container must opt in to all
+  interfaces. Compose already passes `-listen=:9111` and publishes on
+  loopback.
+- **Visibility quoting.** `quote()` escaped `'` but not `\`, so a value
+  ending in `\` escaped its own closing quote. It now escapes both, with
+  tests for `a\` and `a\'b`. Config also restricts workflow type and task
+  queue names to `^[A-Za-z0-9_.:/-]{1,255}$`. The queries are count-only, so
+  the effect was a miscount or a query error, not data access.
+- **budget-derive.** Workflow type names come from the server, so whoever
+  can start a Workflow chooses one. They were written with `Fprintf("%s")`,
+  so a newline, `#` or `: ` could add keys to the generated config. Every
+  value is now a marshalled YAML scalar, and names the config would reject
+  are dropped with a warning. A round-trip test pins it.
+- **Bounds.** At most 8 buckets, with values 1–100; budget and `slo_window`
+  at most 366 days. A duration that overflows int64 nanoseconds (e.g.
+  `99999999999w`) is rejected at parse time instead of wrapping.
+
+Reverting the quoting or the YAML marshalling fails the new tests. The demo
+config still loads.
+
 ---
 
 ## 4. Hardening checklist before this touches an environment
@@ -945,7 +981,7 @@ Ordered by consequence, not effort.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
 - [ ] Source the Grafana and Postgres passwords from a secret manager (D5). The demo generates them into `.env`; a shared host needs real secret storage.
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).
-- [ ] Add TLS + credentials to the monitor (P1). `ca-certificates` is now in its image.
+- [x] Add TLS + credentials to the monitor (P1). Configure `deployment.tls` and `deployment.api_key_env`.
 - [x] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
 - [ ] Encrypt and lock the Terraform state backend; restrict who can read it (P4).
 - [ ] Make `external_id` required on the export sink (P5).

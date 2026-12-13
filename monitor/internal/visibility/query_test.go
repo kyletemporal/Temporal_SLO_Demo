@@ -155,6 +155,27 @@ func TestQuoteEscaping(t *testing.T) {
 	}
 }
 
+func TestQuoteEscapesBackslashFirst(t *testing.T) {
+	cases := map[string]string{
+		// Before the fix: 'a\' — the closing quote was escaped and the literal
+		// swallowed " AND TaskQueue = ..." that followed.
+		`a\`:   `'a\\'`,
+		`a\'b`: `'a\\\'b'`,
+		`a'b`:  `'a\'b'`,
+		`ab`:   `'ab'`,
+	}
+	for in, want := range cases {
+		if got := quote(in); got != want {
+			t.Errorf("quote(%q) = %s, want %s", in, got, want)
+		}
+	}
+	// The clause after a backslash-terminated value must survive intact.
+	q := Running(`Order\`, "orders")
+	if !strings.HasSuffix(q, `WorkflowType = 'Order\\' AND TaskQueue = 'orders'`) {
+		t.Errorf("backslash value broke the following clause: %s", q)
+	}
+}
+
 func TestClosedDurationAtMost_ForPercentileSearch(t *testing.T) {
 	got := ClosedDurationAtMost("OrderWorkflow", 250*time.Millisecond, 30*24*time.Hour, now)
 	if !strings.Contains(got, "ExecutionDuration <= 250000000") {
