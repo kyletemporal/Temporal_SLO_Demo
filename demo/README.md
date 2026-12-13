@@ -39,10 +39,16 @@ this stack.
 
 | Service | URL | Credentials |
 |---|---|---|
-| Grafana | http://localhost:3000 | anonymous viewer; `admin` / `admin` to edit |
+| Grafana | http://localhost:3000 | anonymous viewer; `admin` + `GRAFANA_ADMIN_PASSWORD` from `demo/.env` to edit |
 | Prometheus | http://localhost:9090 | — |
 | Temporal UI | http://localhost:8080 | — (read-only: write actions disabled) |
 | Demo API | http://localhost:8081 | — |
+
+There are no default passwords. The first `make` (or `./deploy.sh`) generates
+random `POSTGRES_PASSWORD` and `GRAFANA_ADMIN_PASSWORD` values into `demo/.env`
+(gitignored) and never replaces them afterwards. **Upgrading a stack created
+before this change:** its Postgres was initialised with the old password, so run
+`make reset` once.
 
 Every port is published on **127.0.0.1 only**, so none of these is reachable
 from another machine. To show Grafana and the Temporal UI to a room, run

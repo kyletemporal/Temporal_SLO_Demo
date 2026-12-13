@@ -44,6 +44,9 @@ ok "docker $(docker version --format '{{.Server.Version}}'), compose $(docker co
 # the versions that cannot work rather than failing later with an image pull
 # error nobody can interpret.
 # ---------------------------------------------------------------------------
+# Credentials first: docker-compose.yml requires them and has no literal
+# defaults. Generates only what is missing; never replaces a value.
+bash scripts/ensure-env.sh || die "could not write credentials to .env"
 [ -f .env ] && set -a && . ./.env && set +a
 TEMPORAL_VERSION="${TEMPORAL_VERSION:-1.27.4}"
 ok "Temporal ${TEMPORAL_VERSION}  (override: TEMPORAL_VERSION=x.y.z ./deploy.sh --clean)"

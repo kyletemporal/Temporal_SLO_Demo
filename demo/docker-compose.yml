@@ -35,7 +35,12 @@ services:
     container_name: tobs-postgres
     environment:
       POSTGRES_USER: temporal
-      POSTGRES_PASSWORD: temporal
+      # REQUIRED, never a literal. A literal here ignores .env and the shell,
+      # so the "override it" advice in SECURITY.md D5 silently did nothing.
+      # `make` and ./deploy.sh generate a random value into demo/.env
+      # (scripts/ensure-env.sh); a bare `docker compose` without it stops here
+      # with this message instead of starting on a guessable password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U temporal"]
       interval: 5s
@@ -62,7 +67,7 @@ services:
       DB: postgres12
       DB_PORT: 5432
       POSTGRES_USER: temporal
-      POSTGRES_PWD: temporal
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
       POSTGRES_SEEDS: postgresql
       # Exposes the Prometheus scrape endpoint on :8000. Without this the
       # entire "Service Health" and "Persistence" half of the dashboard is dark.
@@ -367,8 +372,9 @@ services:
     container_name: tobs-grafana
     depends_on: [prometheus]
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      # Generated into demo/.env by `make`/deploy.sh; see POSTGRES_PASSWORD.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run `make up` or scripts/ensure-env.sh to generate it into demo/.env}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       # WITHOUT THIS, EXPLORE IS UNREACHABLE FOR EVERY ANONYMOUS VISITOR.

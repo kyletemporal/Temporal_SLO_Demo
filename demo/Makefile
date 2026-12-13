@@ -7,6 +7,12 @@ K6 := docker compose --profile tools run --rm k6 run
 # stopped with the rest of the stack instead of being left running.
 ALL_PROFILES := --profile lab --profile langchain --profile tools
 
+# Every compose command needs POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD
+# (docker-compose.yml requires them; there are no literal defaults any more).
+# Generate any that are missing into .env before a target runs. Idempotent —
+# an existing value is never replaced. See scripts/ensure-env.sh.
+_ENSURE_ENV := $(shell bash scripts/ensure-env.sh 1>&2)
+
 .PHONY: help
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -19,7 +25,7 @@ help: ## Show this help
 up: ## Build and start the full stack
 	docker compose up -d --build
 	@echo ""
-	@echo "  Grafana      http://localhost:3000  (anonymous viewer, admin/admin to edit)"
+	@echo "  Grafana      http://localhost:3000  (anonymous viewer; admin password: grep GRAFANA_ADMIN_PASSWORD .env)"
 	@echo "  Prometheus   http://localhost:9090"
 	@echo "  Temporal UI  http://localhost:8080"
 	@echo "  Demo API     http://localhost:8081"

@@ -73,7 +73,7 @@ start in seconds.
 Expected tail:
 
 ```
-  Grafana      http://localhost:3000  (anonymous viewer, admin/admin to edit)
+  Grafana      http://localhost:3000  (anonymous viewer; admin password: grep GRAFANA_ADMIN_PASSWORD .env)
   Prometheus   http://localhost:9090
   Temporal UI  http://localhost:8080
   Demo API     http://localhost:8081
@@ -169,7 +169,7 @@ only three targets. It is absent, not down — it appears on the next refresh.
 <http://localhost:3000> → **Dashboards** → **custom** →
 *Temporal Self-Hosted — Service & Worker Overview*
 
-Anonymous access is read-only; log in with `admin` / `admin` to edit.
+Anonymous access is read-only; log in as `admin` with the password `make` generated into `demo/.env` (`grep GRAFANA_ADMIN_PASSWORD demo/.env`) to edit.
 
 Before generating load, four panels are empty **and should be**:
 
@@ -499,7 +499,7 @@ something that happens automatically on a customer's laptop before a demo.
 
 | Service | URL | Credentials |
 |---|---|---|
-| Grafana | <http://localhost:3000> | anonymous viewer; `admin` / `admin` to edit |
+| Grafana | <http://localhost:3000> | anonymous viewer; `admin` + `GRAFANA_ADMIN_PASSWORD` from `demo/.env` to edit |
 | Prometheus | <http://localhost:9090> | — |
 | Temporal UI | <http://localhost:8080> | — |
 | Demo API | <http://localhost:8081> | — |

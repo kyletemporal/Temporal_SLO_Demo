@@ -61,7 +61,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D2](#d2) | **High** | `demo/` | 15 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | **Fixed** — loopback by default; `make up-lan` shares only Grafana (login) and the read-only Temporal UI |
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
 | [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
-| [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) | Open, by design |
+| [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) were literals, so the documented override did nothing | **Fixed** — required variables, generated per checkout |
 | [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | Open, partly by design |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
 | [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | Open |
@@ -256,18 +256,39 @@ anonymous users** — which is then correct, not a regression.
 
 ---
 
-### <a id="d5"></a>D5 — Default credentials · **Medium** · demo-only
+### <a id="d5"></a>D5 — Default credentials · **Medium** · **fixed**
 
-`GF_SECURITY_ADMIN_USER=admin` / `GF_SECURITY_ADMIN_PASSWORD=admin`
-(`docker-compose.yml:173`) and `POSTGRES_PASSWORD=temporal` (`:24`).
+`demo/docker-compose.yml` set `GF_SECURITY_ADMIN_USER=admin` /
+`GF_SECURITY_ADMIN_PASSWORD=admin` and Postgres `temporal` / `temporal` as
+**literals**.
 
-Appropriate for a lab, and both are overridable via environment. The risk is
-adaptation: a customer who copies the Compose file to a shared host inherits
-`admin`/`admin` on a Grafana that is now reachable. Postgres is not published,
-so it is reachable only from the Compose network.
+**This document was wrong about them.** It said both were "overridable via
+environment". They were not: a literal value in a Compose file ignores the
+shell and `.env` alike, unlike the `${VAR:-default}` image tags beside them. So
+the mitigation recommended here — override them from `.env` — silently changed
+nothing. (Found by the 2026-12-13 audit.)
 
-**Mitigation** — override both from a secret manager or `.env` (now ignored,
-per D3) before the stack leaves your machine.
+**Fixed.** The Compose file now requires them:
+
+```yaml
+POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run `make up` or scripts/ensure-env.sh ...}
+GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?...}
+```
+
+`demo/scripts/ensure-env.sh` — run by every `make` invocation and by
+`./deploy.sh` — writes random 128-bit values into `demo/.env` (mode 600,
+gitignored per D3) when they are missing, and never replaces an existing one. A
+bare `docker compose up` without them stops with that message rather than
+starting on a guessable password. The Grafana user name stays `admin` unless
+`GRAFANA_ADMIN_USER` is set.
+
+Postgres applies its password only when it initialises an empty data directory,
+so a stack created before this change keeps `temporal` inside the database and
+Temporal fails to authenticate with the new value. The script detects an
+existing `tobs-postgres` container and says to run `make reset` once.
+
+Postgres is not published, so it was reachable only from the Compose network
+even before this change.
 
 ---
 
@@ -560,7 +581,7 @@ Ordered by consequence, not effort.
 - [ ] Use an Alloy DaemonSet reading pod logs, never a runtime socket (D1). The demo now goes through a read-only socket proxy; a cluster should not need even that.
 - [x] Bind every published port to `127.0.0.1` (D2). Done in `demo/`; do the same in anything you adapt from it.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
-- [ ] Replace `admin`/`admin` and the Postgres password from a secret manager (D5).
+- [ ] Source the Grafana and Postgres passwords from a secret manager (D5). The demo generates them into `.env`; a shared host needs real secret storage.
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).
 - [ ] Add TLS + credentials to the monitor, and `ca-certificates` to its image (P1).
 - [ ] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
