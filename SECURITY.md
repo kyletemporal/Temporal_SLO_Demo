@@ -71,7 +71,8 @@ is out of scope by design; it is single-tenant by construction.
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
 | [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
 | [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
-| [P8](#p8) | **Medium** | Go | Reachable standard-library and `golang.org/x/net` vulnerabilities | **Fixed** 2026-10-16 (Go 1.26 builders, x/net v0.61.0) |
+| [P10](#p10) | **Medium** | CI | shellcheck and govulncheck could not fail the build; `tools/k6protoset` never scanned | **Fixed** |
+| [P8](#p8) | **Medium** | Go | Reachable standard-library and third-party vulnerabilities | **Fixed** 2026-10-16; regressed; **re-fixed** 2026-12-13 (OTel v1.47.0, x/net v0.64.0, grpc v1.83.1) |
 | [D7](#d7) | Low | `demo/app`, `demo/lab`, `monitor/` | Missing HTTP server timeouts; lab controller had none at all | **Fixed** |
 | [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | **Fixed** — `127.0.0.1` |
 | [D13](#d13) | **Medium** | `demo/lab` | Lab controller: `/downstream` could pin every slot; no Host check against DNS rebinding | **Fixed** |
@@ -654,6 +655,28 @@ Terraform, Helm and kubectl checksums come from the same origin as the
 binaries, so they detect corruption, not a compromised release host; HashiCorp's
 signed `SHA256SUMS.sig` is not yet verified. Bump `PINNED_REF` deliberately,
 in its own reviewed change.
+
+---
+
+### <a id="p10"></a>P10 — CI gates that could not fail · **Medium** · **fixed**
+
+Found by the 2026-12-13 audit (L15). Three gates looked blocking and were not:
+
+- **shellcheck** ran with `continue-on-error: true`, so it could never fail
+  the build. Removed, after confirming the tree is clean at `severity: error`
+  with shellcheck 0.11.0 (the version the action installs).
+- **govulncheck** ran `govulncheck ./... || true` and failed only on
+  third-party findings; standard-library findings were reported and ignored,
+  and `go install …@latest` floated. It is now fully blocking, pinned to
+  v1.11.0, and runs on the latest Go 1.26.x — the toolchain
+  `golang:1.26-alpine` gives the images — so a stdlib finding that fails CI is
+  one the images also have. This is what turned up the regression recorded
+  under P8.
+- **`tools/k6protoset`** was in neither the Go matrix nor the govulncheck
+  matrix, so it was never built, vetted or scanned. It had seven reachable
+  advisories. Added to both.
+
+No `continue-on-error` or `|| true` remains in a gate.
 
 ---
 
