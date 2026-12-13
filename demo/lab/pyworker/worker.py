@@ -40,6 +40,11 @@ from temporalio.worker import Worker
 from labworkflow import LabWorkflow
 
 LANE = os.environ.get("LANE", "python")
+# Read from the installed package, not hard-coded: the string here said 1.34.0
+# and would have kept saying it after the SDK moved.
+from importlib.metadata import version as _pkg_version
+_SDK_VERSION = _pkg_version("temporalio")
+
 CONTROLLER = os.environ.get("CONTROLLER_URL", "http://lab-controller:8095")
 TEMPORAL = os.environ.get("TEMPORAL_ADDRESS", "temporal:7233")
 # The lab runs in its own Namespace so its deliberate bottlenecks never spend
@@ -315,7 +320,7 @@ class LabWorker:
                 print("core metric names seen:", sorted(self.telemetry.seen_names), flush=True)
                 logged = True
             report = {
-                "lane": LANE, "workerId": WORKER_ID, "sdk": "python 1.34.0",
+                "lane": LANE, "workerId": WORKER_ID, "sdk": "python " + _SDK_VERSION,
                 "configVersion": self.version, "startedAt": STARTED_AT,
                 "counters": self.telemetry.counters, "gauges": self.telemetry.gauges,
                 "latency": self.telemetry.latency(),

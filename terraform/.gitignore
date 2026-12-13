@@ -2,7 +2,7 @@
 *.tfstate
 *.tfstate.*
 .terraform/
-.terraform.lock.hcl
+# .terraform.lock.hcl is committed on purpose — see the root .gitignore.
 *.tfvars
 !*.tfvars.example
 # The environment-promotion pattern IS the two tfvars files — the whole point is

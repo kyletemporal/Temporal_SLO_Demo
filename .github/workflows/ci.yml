@@ -26,7 +26,9 @@ jobs:
       matrix:
         # demo/lab arrives with PR #10. Steps skip a module that is not on the
         # branch yet, so merge order does not matter.
-        module: [demo/app, demo/lab, monitor]
+        # tools/k6protoset was missing, so it was never built, vetted or
+        # vulnerability-scanned (audit L15).
+        module: [demo/app, demo/lab, monitor, tools/k6protoset]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: present
@@ -56,44 +58,81 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [demo/app, demo/lab, monitor]
+        module: [demo/app, demo/lab, monitor, tools/k6protoset]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: present
-        run: '[ -f "${{ matrix.module }}/go.mod" ] && echo "yes=true" >> "$GITHUB_OUTPUT" || true'
+        run: |
+          if [ -f "${{ matrix.module }}/go.mod" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
       - if: steps.present.outputs.yes == 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: ${{ matrix.module }}/go.mod
-      - name: govulncheck — blocking for third-party modules
+          # The images build on golang:1.26-alpine, i.e. the LATEST 1.26.x.
+          # go-version-file would install exactly the go.mod directive
+          # (1.26.0) and report stdlib advisories the images do not have.
+          go-version: '1.26'
+          check-latest: true
+      - name: govulncheck — blocking, third-party and standard library
         if: steps.present.outputs.yes == 'true'
         working-directory: ${{ matrix.module }}
-        # A reachable advisory in a THIRD-PARTY module is closed by `go get`
-        # today, so it fails the build (SECURITY.md P8b, and the x/net findings
-        # fixed in P8). Standard-library findings follow the toolchain's release
-        # schedule and are reported but do not fail — a new Go advisory would
-        # otherwise turn every unrelated PR red overnight.
+        # BLOCKING for every reachable finding. It used to be `|| true`, with
+        # only third-party findings failing the build, and that is how it
+        # drifted: by 2026-12-13 every module had reachable third-party
+        # advisories again, tools/k6protoset was never scanned, and main was
+        # red with nobody looking (SECURITY.md P8). Standard-library findings
+        # now block too, because the toolchain above is the latest 1.26.x:
+        # a stdlib advisory that fails here is one the images ALSO have.
+        # Pinned scanner version; Dependabot does not track `go install`.
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./... || true
-          govulncheck -format json ./... > vuln.json || true
-          python3 - <<'EOF'
-          import json, sys
-          dec = json.JSONDecoder(); text = open("vuln.json").read(); i = 0; bad = set()
-          while i < len(text):
-              text_i = text[i:].lstrip()
-              if not text_i: break
-              obj, n = dec.raw_decode(text_i); i = len(text) - len(text_i) + n
-              f = obj.get("finding")
-              # Reachable = the trace reaches a function, not just a module.
-              if f and f.get("trace") and f["trace"][0].get("function"):
-                  mod = f["trace"][0].get("module", "")
-                  if mod != "stdlib":
-                      bad.add((f["osv"], mod))
-          for osv, mod in sorted(bad):
-              print(f"::error::reachable {osv} in third-party module {mod}")
-          sys.exit(1 if bad else 0)
-          EOF
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+
+  images:
+    # Every Dockerfile: lint it, build it, scan what it produces. Before this,
+    # CI built none of them, so a broken Dockerfile (SECURITY.md P8's
+    # GOTOOLCHAIN break) was found on a laptop, and no image was ever scanned.
+    # Audit findings M16 and L14.
+    #
+    # Both tools run from images pinned by digest, not from third-party
+    # actions: a moved action tag is arbitrary code in CI (P9). Trivy reads a
+    # `docker save` tarball, so it never gets the Docker socket (audit I6).
+    name: Image (${{ matrix.image.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { name: app, context: demo/app }
+          - { name: lab, context: demo/lab }
+          - { name: monitor, context: monitor }
+          - { name: agent-python, context: demo/agent-python }
+          - { name: lab-pyworker, context: demo/lab/pyworker }
+          - { name: lab-javaworker, context: demo/lab/javaworker }
+    env:
+      HADOLINT: hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d
+      TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: hadolint (fails on warnings; ignores and reasons in .hadolint.yaml)
+        run: |
+          docker run --rm -i -v "$PWD/.hadolint.yaml:/cfg/hadolint.yaml:ro" "$HADOLINT" \
+            hadolint --config /cfg/hadolint.yaml --failure-threshold warning - \
+            < "${{ matrix.image.context }}/Dockerfile"
+      - name: build
+        # --pull: scan what a fresh build gets today, not a runner's cache.
+        run: docker build --pull -t "scan/${{ matrix.image.name }}" "${{ matrix.image.context }}"
+      - name: trivy — fail on fixable HIGH and CRITICAL
+        # --ignore-unfixed: a finding with no fixed version cannot be acted on
+        # here, and failing on it would turn every PR red until upstream ships.
+        # Anything fixable blocks. Accepted exceptions, if any, go in
+        # .trivyignore with a reason and an `exp:` date.
+        run: |
+          docker save "scan/${{ matrix.image.name }}" -o image.tar
+          ignore=""; [ -f .trivyignore ] && ignore="--ignorefile /w/.trivyignore"
+          docker run --rm -v "$PWD:/w" "$TRIVY" image --input /w/image.tar \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --no-progress $ignore
 
   generators:
     name: Dashboards match their generators
@@ -181,8 +220,10 @@ jobs:
             bash -n "$f" || { echo "syntax error: $f"; fail=1; }
           done < <(find . -name '*.sh' -not -path './.git/*')
           exit $fail
+      # Blocking. It had `continue-on-error: true`, so it could never fail the
+      # build. Verified clean at error severity with shellcheck 0.11.0 (the
+      # `stable` this action installs) across all 19 scripts before removing it.
       - uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
-        continue-on-error: true
         with:
           severity: error
 
@@ -260,6 +301,8 @@ jobs:
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
+          # Pinned, not "latest": the same version cloudshell.sh installs.
+          terraform_version: 1.15.8
       - name: fmt
         run: terraform fmt -check -recursive
       - name: validate every root module
@@ -272,13 +315,17 @@ jobs:
           fail=0
           for d in $(find terraform aws -name '*.tf' -not -path '*/.terraform/*' -not -path '*/modules/*' -exec dirname {} \; | sort -u); do
             echo "== $d"
-            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate) || fail=1
+            # -lockfile=readonly: the committed .terraform.lock.hcl must
+            # already cover every provider. A root without one, or a provider
+            # change without `terraform providers lock`, fails here instead of
+            # resolving whatever the registry serves today (SECURITY.md P2).
+            (cd "$d" && terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform validate) || fail=1
           done
           exit $fail
       - name: terraform test (mocked AWS provider)
         working-directory: aws/eks-selfhosted/terraform
         run: |
-          if [ -d tests ]; then terraform init -backend=false -input=false >/dev/null && terraform test; fi
+          if [ -d tests ]; then terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform test; fi
 
   parity:
     name: Go/Python GenAI contract parity

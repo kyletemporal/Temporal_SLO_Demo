@@ -35,7 +35,11 @@ app-team/configured/
 # by GitHub's 100 MB limit as a result. Scope gitignore rules to the repo, not to
 # the directory you happened to be working in.
 **/.terraform/
-**/.terraform.lock.hcl
+# NOT .terraform.lock.hcl. It is the opposite of an artefact: it records the
+# checksum of every provider, so `terraform init` fails if a published version
+# is ever served with different bytes. It was ignored here as collateral from
+# the provider-binary incident above, which discarded that guarantee for every
+# root (SECURITY.md P2). The DIRECTORY is the artefact; commit the lock file.
 *.tfstate
 *.tfstate.*
 *.tfplan

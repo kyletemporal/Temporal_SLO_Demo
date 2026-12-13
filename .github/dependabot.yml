@@ -1,0 +1,74 @@
+# Dependency update PRs for every ecosystem this repo pins.
+#
+# Before this file, only Go had any automated check (govulncheck in CI), and
+# SECURITY.md P8 records what that cost: 6 to 17 reachable standard-library
+# advisories accumulated before anyone scanned by hand. Python, Maven, Docker
+# base images, Terraform providers and the Actions SHAs pinned in
+# .github/workflows had nothing at all. Audit finding M15.
+#
+# Weekly and grouped, so the update stream stays reviewable: one PR per
+# ecosystem and directory per week, not one per package per day. Security
+# updates are not held to this schedule; GitHub raises those as they publish.
+#
+# NOT COVERED: image tags in demo/docker-compose.yml. They are `${VAR:-tag}`
+# interpolations, which Dependabot does not resolve. Move them by hand, and
+# see SECURITY.md D10.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+
+  - package-ecosystem: gomod
+    directories: [/demo/app, /demo/lab, /monitor, /tools/k6protoset]
+    schedule: { interval: weekly }
+    groups:
+      go: { patterns: ["*"] }
+
+  - package-ecosystem: pip
+    directories: [/demo/agent-python, /demo/lab/pyworker]
+    schedule: { interval: weekly }
+    groups:
+      python: { patterns: ["*"] }
+
+  - package-ecosystem: maven
+    directory: /demo/lab/javaworker
+    schedule: { interval: weekly }
+    ignore:
+      # Pinned on purpose. The lab measures Java SDK 1.2x behaviour; 1.29.0
+      # to 1.32.x can hang ResourceBasedTuner for good (sdk-java #2779). Read
+      # the comment in pom.xml before moving it.
+      - dependency-name: "io.temporal:*"
+      # Must equal the micrometer BOM the pinned SDK declares (1.9.9 for
+      # 1.24-1.29); a newer registry fails at startup with NoSuchMethodError.
+      - dependency-name: "io.micrometer:*"
+    groups:
+      java: { patterns: ["*"] }
+
+  - package-ecosystem: docker
+    directories:
+      - /demo/app
+      - /demo/lab
+      - /demo/lab/pyworker
+      - /demo/lab/javaworker
+      - /demo/agent-python
+      - /monitor
+    schedule: { interval: weekly }
+    groups:
+      base-images: { patterns: ["*"] }
+
+  - package-ecosystem: terraform
+    directories:
+      - /aws/eks-selfhosted/terraform
+      - /aws/terraform/export-sink
+      - /terraform/examples/*
+      - /terraform/patterns/01-environment-promotion
+      - /terraform/patterns/02-nexus-cross-team
+      - /terraform/patterns/03-credential-rotation
+      - /terraform/patterns/04-split-ownership/*
+    schedule: { interval: weekly }
+    groups:
+      terraform: { patterns: ["*"] }
