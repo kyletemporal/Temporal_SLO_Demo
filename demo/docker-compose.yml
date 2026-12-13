@@ -26,6 +26,29 @@
 #
 name: temporal-obs-demo
 
+# Applied to every service built from this repo (audit L14). The images already
+# run as uid 10001; these take away what a non-root process could still get:
+# no setuid escalation, no capabilities in the bounding set, and a cap on
+# processes so a runaway Worker cannot fork-bomb the Docker VM. pids_limit
+# counts THREADS: the lab's slot and thread presets reach the low thousands
+# (Python thread pool = activity slots), so this is a ceiling for accidents,
+# not a tuning limit. lab-worker-java sets its own. Third-party
+# images (Postgres, Grafana, Loki...) are left alone: several need CHOWN or
+# SETUID at start-up, and breaking them silently is worse than the gain.
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  pids_limit: 4096
+
+# Go services also get a read-only root filesystem: they write nothing but
+# /tmp (checked: no os.Create/WriteFile on any serving path). Python and Java
+# are left writable — the JVM writes hsperfdata and the Temporal Python core
+# may unpack to /tmp, and a read-only failure there shows up as a crash loop.
+x-hardened-go: &hardened-go
+  <<: *hardened
+  read_only: true
+  tmpfs: ["/tmp:size=64m"]
+
 services:
   # ---------------------------------------------------------------------------
   # Persistence
@@ -123,6 +146,7 @@ services:
   # Demo application
   # ---------------------------------------------------------------------------
   api:
+    <<: *hardened-go
     build: ./app
     container_name: tobs-api
     depends_on:
@@ -153,6 +177,7 @@ services:
     networks: [tobs]
 
   worker:
+    <<: *hardened-go
     build: ./app
     depends_on:
       temporal:
@@ -200,6 +225,7 @@ services:
   # Workers" and is not — see docs/SCALE-TESTING.md.
   # ---------------------------------------------------------------------------
   agent-worker:
+    <<: *hardened-go
     build: ./app
     depends_on:
       temporal:
@@ -241,6 +267,7 @@ services:
   # has no offline mock provider, so without an API key it would sit in a crash
   # loop and make a working stack look broken.
   agent-worker-langchain:
+    <<: *hardened
     build: ./agent-python
     profiles: [langchain]
     depends_on:
@@ -271,6 +298,7 @@ services:
   # Starts idle: no load until someone presses Start in the UI.
   # ---------------------------------------------------------------------------
   lab-controller:
+    <<: *hardened-go
     build: ./lab
     profiles: [lab]
     command: ["controller"]
@@ -295,6 +323,7 @@ services:
     networks: [tobs]
 
   lab-worker-go:
+    <<: *hardened-go
     build: ./lab
     profiles: [lab]
     command: ["worker"]
@@ -318,6 +347,7 @@ services:
     networks: [tobs]
 
   lab-worker-python:
+    <<: *hardened
     build: ./lab/pyworker
     profiles: [lab]
     restart: unless-stopped
@@ -335,6 +365,10 @@ services:
   # flag instead (see lab/javaworker/README.md). Pinned to 1.28.4 on purpose —
   # see the comment in lab/javaworker/pom.xml before changing it.
   lab-worker-java:
+    <<: *hardened
+    # One platform thread per Workflow thread and per busy activity slot;
+    # TuningFlag allows up to 5000 + 2000, plus the JVM's own.
+    pids_limit: 8192
     build:
       context: ./lab/javaworker
       args:
@@ -553,6 +587,7 @@ services:
   # over_budget_executions climb while every alert stays silent.
   # ---------------------------------------------------------------------------
   slo-monitor:
+    <<: *hardened-go
     build: ../monitor
     container_name: tobs-slo-monitor
     depends_on:

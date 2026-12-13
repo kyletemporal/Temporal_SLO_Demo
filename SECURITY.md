@@ -95,6 +95,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P18](#p18) | **Medium** | CI | Narrow secret regex only; checkout tokens persisted; no job timeouts; no IaC scanning; no SBOM | **Fixed** |
 | [D21](#d21) | Low | `demo/k6`, `demo/scripts` | k6 load test could send an API key in plaintext and drive any address; community dashboards cloned from upstream HEAD | **Fixed** |
 | [D22](#d22) | Low | `demo/`, `app-team/` | Make and env values spliced into shell, JSON and PromQL; `.env` sourced as a script | **Fixed** |
+| [D23](#d23) | Low | `demo/`, `monitor/` | Container hardening stopped at non-root; no `.dockerignore` where the build copies its whole context | **Fixed** for the nine services built here |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -1146,6 +1147,26 @@ hole, but they are the documented interface.
   PromQL label literals. Tested: `ns"} or vector(1) #` and `q\` are refused.
 `tctl.sh` already quoted with `printf %q`, and `configure.sh` already passed
 values via the environment; both are unchanged.
+
+<a id="d23"></a>**D23 — Container hardening beyond non-root · fixed.** Audit L14.
+The nine Compose services built from this repo share an `x-hardened` anchor:
+`no-new-privileges`, `cap_drop: [ALL]` and `pids_limit: 4096`. The Java lab
+Worker gets 8192, because Docker counts threads and that Worker's thread
+ceiling is 5000 + 2000 (D19). The six Go services also get
+`read_only: true` with a 64 MiB `/tmp` tmpfs. Python and Java stay writable,
+because the JVM writes hsperfdata and the Python core may unpack to `/tmp`.
+Third-party images are left alone: several need CHOWN or SETUID at start-up.
+`monitor/.dockerignore` keeps `.env`, key files and local configs out of the
+build context, since that Dockerfile does `COPY . .`. **Verified** by
+running each service with the exact flags `docker compose config` resolves,
+against a dev server, using images from an earlier build (the Docker disk
+was full, so these were not rebuilt from this tree):
+- All six Go services stay up. An order completes, an agent run completes
+  in 3 iterations, the Go lab lane completes 20/20, and the monitor serves
+  65 samples.
+- The Python and Java lab Workers complete 20/20 each.
+- No `read-only file system`, `permission denied` or thread-creation errors
+  in any log.
 
 ---
 
