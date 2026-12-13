@@ -4,8 +4,12 @@
 // collector. Same job, current tooling.
 
 // Discover every container on this Docker host.
+//
+// Through docker-socket-proxy, not the raw socket: the proxy allows GET on the
+// containers endpoints and refuses every write, so a compromised Alloy cannot
+// create a privileged container. See the alloy service in docker-compose.yml.
 discovery.docker "containers" {
-  host             = "unix:///var/run/docker.sock"
+  host             = "tcp://docker-socket-proxy:2375"
   refresh_interval = "10s"
 }
 
@@ -44,7 +48,7 @@ discovery.relabel "containers" {
 }
 
 loki.source.docker "containers" {
-  host       = "unix:///var/run/docker.sock"
+  host       = "tcp://docker-socket-proxy:2375"
   targets    = discovery.relabel.containers.output
   labels     = {job = "docker"}
   forward_to = [loki.process.temporal.receiver]

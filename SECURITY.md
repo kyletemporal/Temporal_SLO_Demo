@@ -57,7 +57,7 @@ is out of scope by design; it is single-tenant by construction.
 
 | # | Severity | Area | Finding | Fixed? |
 |---|---|---|---|---|
-| [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | Open, by design |
+| [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | **Fixed** — read-only socket proxy on an internal network |
 | [D2](#d2) | **High** | `demo/` | 15 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | **Fixed** — loopback by default; `make up-lan` shares only Grafana (login) and the read-only Temporal UI |
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
 | [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
@@ -84,37 +84,47 @@ credential-shaped string is either a documented demo default or a variable.
 
 ## 3. Findings
 
-### <a id="d1"></a>D1 — Docker socket in the Alloy container · **High** · demo-only
+### <a id="d1"></a>D1 — Docker socket in the Alloy container · **High** · **fixed**
 
-`demo/docker-compose.yml:262`
+`demo/docker-compose.yml`, service `alloy` (before the fix):
 
 ```yaml
 - /var/run/docker.sock:/var/run/docker.sock:ro
 ```
 
-Alloy uses the socket twice — `discovery.docker` to find containers and
-`loki.source.docker` to read their logs (`demo/alloy/config.alloy:8,47`).
+Alloy uses the Docker API twice — `discovery.docker` to find containers and
+`loki.source.docker` to read their logs (`demo/alloy/config.alloy`).
 
 **`:ro` is misleading here.** It makes the socket *file* read-only; it does not
 make the Docker *API* read-only. Anything that can talk to that socket can still
 `POST /containers/create` with `Privileged: true` and a host bind mount. So this
-is a **container-escape-to-root-on-host** primitive granted to a third-party
-image, and Alloy's own UI is published on port 12345 (D2).
+was a **container-escape-to-root-on-host** primitive granted to a third-party
+image, whose own UI was published on port 12345 on every interface (D2).
 
-It also reads the logs of every container in the project, and Docker's log API
-returns environment-derived output — so it is a credential-adjacent path too.
+**Fixed.** Alloy no longer mounts the socket. It talks to
+`tecnativa/docker-socket-proxy` (pinned by digest) over
+`tcp://docker-socket-proxy:2375`. The proxy:
 
-**Accepted for the lab** because Docker-socket discovery is genuinely the
-simplest way to collect Compose logs, and the README already states this is the
-Compose-specific approach. **It must not survive into a cluster.** On
-Kubernetes the equivalent is an Alloy DaemonSet reading pod logs from
-`/var/log/pods` with a read-only host path and a dedicated ServiceAccount — no
-container runtime socket. `aws/README.md` says this; it is repeated here
-because this is the finding most likely to be copied by accident.
+- allows `GET` on the containers endpoints (list, inspect, logs) and on
+  `/networks`, which `discovery.docker` needs for its labels — without it
+  discovery silently exported zero targets while reporting healthy;
+- refuses every other method and endpoint with 403 (`POST=0`);
+- sits on an `internal: true` network that only Alloy joins, so no other
+  container in the stack can reach it.
 
-If you want the lab itself hardened, put a socket proxy
-(`tecnativa/docker-socket-proxy`) in front of Alloy and allow only
-`CONTAINERS=1`, `POST=0`.
+Verified against the running proxy: `GET /containers/json` 200,
+`POST /containers/create` 403, `POST /networks/create` 403, `GET /images/json`
+403; Alloy exported 18 discovered targets through it.
+
+**What remains.** The proxy itself mounts the socket, so the proxy image is now
+the trusted component — it is small, single-purpose and digest-pinned, which is
+the point. Alloy can still read every container's logs and inspect output,
+which includes environment variables; that is inherent to log collection
+from the Docker API. **It must not survive into a cluster.** On Kubernetes the
+equivalent is an Alloy DaemonSet reading pod logs from `/var/log/pods` with a
+read-only host path and a dedicated ServiceAccount — no container runtime
+socket. `aws/README.md` says this; it is repeated here because this is the
+finding most likely to be copied by accident.
 
 ---
 
@@ -547,7 +557,7 @@ remove the read-only flag).
 Ordered by consequence, not effort.
 
 - [ ] **Do not deploy `demo/`.** Take the rules, dashboards and `monitor/`; leave the Compose file.
-- [ ] Remove the Docker socket mount; use an Alloy DaemonSet reading pod logs (D1).
+- [ ] Use an Alloy DaemonSet reading pod logs, never a runtime socket (D1). The demo now goes through a read-only socket proxy; a cluster should not need even that.
 - [x] Bind every published port to `127.0.0.1` (D2). Done in `demo/`; do the same in anything you adapt from it.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
 - [ ] Replace `admin`/`admin` and the Postgres password from a secret manager (D5).

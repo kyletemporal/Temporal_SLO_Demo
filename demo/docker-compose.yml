@@ -445,28 +445,66 @@ services:
     networks: [tobs]
 
   # Alloy, not Promtail: Promtail is deprecated, Alloy is the supported
-  # collector. Reads container logs from the Docker socket.
+  # collector. Reads container logs through the Docker API.
+  #
+  # NOT THE RAW SOCKET. Alloy used to mount /var/run/docker.sock:ro, and `:ro`
+  # protects only the socket FILE, not the API behind it: anything that can
+  # write to that socket can POST /containers/create with Privileged and a host
+  # bind mount, which is root on the host. That primitive sat in a third-party
+  # image whose UI was published on every interface (SECURITY.md D1).
+  #
+  # Alloy now talks to docker-socket-proxy, which forwards only GET requests to
+  # the containers endpoints (list, inspect, logs) plus _ping/version, and
+  # answers 403 to everything else. The proxy is on its own internal network
+  # that only Alloy joins, so nothing else in the stack can reach it either.
   #
   # The socket mount is COMPOSE-SPECIFIC. On Kubernetes this becomes an Alloy
-  # DaemonSet reading pod logs — same Loki, different discovery.
+  # DaemonSet reading pod logs from /var/log/pods — no runtime socket at all.
+  docker-socket-proxy:
+    # Version tags are deprecated upstream as of v0.6.0; "3.4" tracks HAProxy
+    # 3.4 and is rebuilt weekly, so it is pinned by digest. Move it on purpose.
+    image: tecnativa/docker-socket-proxy:3.4@sha256:0467aabfeed03217eda01a041ac7b207d764370658c6f3e1d48a08cbe2d8204d
+    container_name: tobs-docker-socket-proxy
+    environment:
+      CONTAINERS: "1"   # GET /containers/json, /containers/{id}/json, /logs
+      # discovery.docker also reads /networks to build its network labels.
+      # With this at 0 the proxy answered 403, Alloy logged "Unable to refresh
+      # target groups" and exported ZERO targets — every log line stopped while
+      # the component still reported healthy. Measured: 0 targets -> 18.
+      NETWORKS: "1"
+      POST: "0"         # every non-GET method is refused, whatever else is on
+      # Explicitly off, though off is already the default for each.
+      IMAGES: "0"
+      EXEC: "0"
+      INFO: "0"
+      VOLUMES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+    # No ports, and not on tobs: only Alloy can reach it.
+
   alloy:
     image: grafana/alloy:${ALLOY_VERSION:-v1.5.1}
     container_name: tobs-alloy
     command:
       - run
+      # 0.0.0.0 INSIDE the container is required: Docker forwards a published
+      # port to the container's eth0, so 127.0.0.1 here would make the
+      # loopback-only publish below unreachable. Exposure is decided by the
+      # publish, which is host loopback only.
       - --server.http.listen-addr=0.0.0.0:12345
       - --storage.path=/var/lib/alloy/data
       - /etc/alloy/config.alloy
     volumes:
       - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
-      # Read-only socket: Alloy only needs to LIST containers and read logs.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       loki:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_started
     ports:
       - "127.0.0.1:12345:12345"
-    networks: [tobs]
+    networks: [tobs, docker-api]
 
   # ---------------------------------------------------------------------------
   # Workflow SLO monitor
@@ -557,3 +595,8 @@ volumes:
 networks:
   tobs:
     driver: bridge
+  # Alloy <-> docker-socket-proxy only. internal: no route out, and no other
+  # service is attached, so the Docker API is not reachable from the stack.
+  docker-api:
+    driver: bridge
+    internal: true
