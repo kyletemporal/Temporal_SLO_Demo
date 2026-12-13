@@ -44,7 +44,7 @@ func runWorker() {
 	defer func() { _ = shutdownAgentMetrics(ctx) }()
 
 	stopProfiling := initProfiling("temporal-worker")
-	startPprofServer("0.0.0.0:" + env("PPROF_PORT", "6060"))
+	startPprofServer(pprofAddr())
 	defer stopProfiling()
 
 	var interceptors []interceptor.ClientInterceptor

@@ -39,12 +39,28 @@ import (
 // /debug/pprof/profile blocks for the full profile duration. Keep it on a port
 // that is not published, and reach it with `docker compose exec` or a port
 // forward. It is deliberately NOT published in this stack's compose file.
+//
+// LOOPBACK BY DEFAULT. It used to bind 0.0.0.0, so although 6060 was never
+// published, every container on the Compose network — and every pod in a
+// cluster without a NetworkPolicy — could pull heap profiles (payloads,
+// prompts, the API key on the Kubernetes Worker) or pin a CPU with
+// /debug/pprof/profile. `kubectl port-forward` and `docker compose exec`
+// both reach 127.0.0.1 inside the container, so nothing legitimate needs more.
+// Override with PPROF_ADDR only if you have put access control in front.
+func pprofAddr() string {
+	return env("PPROF_ADDR", "127.0.0.1:"+env("PPROF_PORT", "6060"))
+}
+
 func startPprofServer(addr string) {
 	mux := http.NewServeMux()
 	registerPprof(mux)
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	// No WriteTimeout: /debug/pprof/profile?seconds=N refuses any N above the
+	// server's WriteTimeout, so a 30 s cap would break the default profile.
+	// Loopback-only is what bounds this listener.
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	go func() {
-		log.Printf("INFO  pprof listening on %s (not published; use docker compose exec)", addr)
+		log.Printf("INFO  pprof listening on %s (loopback; use docker compose exec or kubectl port-forward)", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("WARN  pprof server: %v", err)
 		}

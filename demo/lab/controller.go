@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -381,9 +383,59 @@ func runController() {
 	mux.HandleFunc("/downstream", c.handleDownstream)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 
-	addr := ":" + env("HTTP_PORT", "8095")
+	// Loopback unless told otherwise: the controller authenticates nobody and
+	// can start thousands of Workflows. Compose sets LISTEN_ADDR=:8095 because
+	// the Workers reach it over the Compose network, and publishes it on
+	// 127.0.0.1 only.
+	addr := env("LISTEN_ADDR", "127.0.0.1:"+env("HTTP_PORT", "8095"))
 	log.Printf("tuning lab listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	// http.ListenAndServe has no timeouts at all, so one slow client could
+	// hold a connection open forever. /api/stream and /downstream lift the
+	// write deadline for themselves (see those handlers).
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           hostGuard(allowedHosts(), mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
+}
+
+// allowedHosts are the Host header values the controller answers to: the
+// names it is reached by in this stack, plus LAB_ALLOWED_HOSTS.
+func allowedHosts() map[string]bool {
+	hosts := map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true, "lab-controller": true}
+	for _, h := range strings.Split(os.Getenv("LAB_ALLOWED_HOSTS"), ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts[strings.ToLower(h)] = true
+		}
+	}
+	return hosts
+}
+
+// hostGuard refuses requests whose Host header is not an expected name.
+//
+// The JSON-only rule in mutating() stops a cross-site page from POSTing
+// here, but not DNS rebinding: a page on evil.example re-points its own name
+// at 127.0.0.1, and its requests are then SAME-ORIGIN to the browser, so JSON
+// POSTs to /api/burst go through. What gives them away is the Host header,
+// which still says evil.example. Loopback binding does not help — the
+// browser is on this machine.
+func hostGuard(allowed map[string]bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.Trim(host, "[]"))
+		if !allowed[host] {
+			http.Error(w, "unexpected Host header; set LAB_ALLOWED_HOSTS to reach the lab by another name", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ensureNamespace registers the lab's Namespace if it is missing. Idempotent:
@@ -824,39 +876,62 @@ func (c *controller) healthLoop() {
 
 type limiter struct {
 	mu                       sync.Mutex
-	cond                     *sync.Cond
 	limit, inflight, waiting int
+	// changed is closed and replaced whenever a slot frees or the limit
+	// moves. A channel rather than a sync.Cond because Cond.Wait cannot be
+	// abandoned: a waiter whose client had gone sat parked until a slot came
+	// free, so a burst of disconnected /downstream callers kept goroutines
+	// and "waiting" counts alive long after nobody wanted the answer.
+	changed chan struct{}
 }
 
 func newLimiter(n int) *limiter {
-	l := &limiter{limit: n}
-	l.cond = sync.NewCond(&l.mu)
-	return l
+	return &limiter{limit: n, changed: make(chan struct{})}
+}
+
+// wake must be called with l.mu held.
+func (l *limiter) wake() {
+	close(l.changed)
+	l.changed = make(chan struct{})
 }
 
 func (l *limiter) setLimit(n int) {
 	l.mu.Lock()
 	l.limit = n
+	l.wake()
 	l.mu.Unlock()
-	l.cond.Broadcast()
 }
 
-func (l *limiter) acquire() {
+// acquire waits for a slot or for ctx to end, whichever is first. On error
+// no slot is held and release must not be called.
+func (l *limiter) acquire(ctx context.Context) error {
 	l.mu.Lock()
 	l.waiting++
+	defer func() {
+		l.mu.Lock()
+		l.waiting--
+		l.mu.Unlock()
+	}()
 	for l.inflight >= l.limit {
-		l.cond.Wait()
+		ch := l.changed
+		l.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		l.mu.Lock()
 	}
-	l.waiting--
 	l.inflight++
 	l.mu.Unlock()
+	return nil
 }
 
 func (l *limiter) release() {
 	l.mu.Lock()
 	l.inflight--
+	l.wake()
 	l.mu.Unlock()
-	l.cond.Broadcast()
 }
 
 func (l *limiter) stats() (int, int, int) {
@@ -870,14 +945,32 @@ func (c *controller) handleDownstream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
-	ls.ds.acquire()
+	// Clamped to the same 0..60000 the lane config allows for DurationMs.
+	// Unclamped, ?ms=2147483647 held a slot for 24 days, and ~IOConcurrency
+	// such requests starved every real io-profile Activity in the lane.
+	ms, err := strconv.Atoi(r.URL.Query().Get("ms"))
+	if err != nil || ms < 0 || ms > maxDownstreamMs {
+		http.Error(w, fmt.Sprintf("ms must be an integer 0..%d", maxDownstreamMs), http.StatusBadRequest)
+		return
+	}
+	// The wait for a slot ends with the request: a caller that gives up no
+	// longer leaves a goroutine queued for a slot it will never use.
+	if err := ls.ds.acquire(r.Context()); err != nil {
+		return
+	}
 	defer ls.ds.release()
+	// The write deadline must outlast the simulated call, which can be up to
+	// a minute; the server's own WriteTimeout is shorter.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(ms)*time.Millisecond + 10*time.Second))
+	t := time.NewTimer(time.Duration(ms) * time.Millisecond)
+	defer t.Stop()
 	select {
-	case <-time.After(time.Duration(ms) * time.Millisecond):
+	case <-t.C:
 	case <-r.Context().Done():
 	}
 }
+
+const maxDownstreamMs = 60000
 
 // -----------------------------------------------------------------------------
 // Snapshots, rates and diagnosis
@@ -1133,6 +1226,10 @@ func (c *controller) handleStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	// A stream runs for as long as the page is open, so it is exempt from the
+	// server's WriteTimeout — which would otherwise end every stream after
+	// 30 s and leave the UI reconnecting in a loop.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 

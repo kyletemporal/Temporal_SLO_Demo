@@ -48,7 +48,7 @@ type startResponse struct {
 
 func runAPI() {
 	scope := newPrometheusScope("0.0.0.0:" + env("METRICS_PORT", "8077"))
-	startPprofServer("0.0.0.0:" + env("PPROF_PORT", "6060"))
+	startPprofServer(pprofAddr())
 
 	// The client side matters as much as the Worker: StartWorkflowExecution is
 	// where the trace begins. Without the interceptor here, every Workflow trace
@@ -80,10 +80,17 @@ func runAPI() {
 	log.Printf("api listening on %s (default task queue %q, chaos levers %s)",
 		addr, defaultQueue, map[bool]string{true: "ENABLED", false: "disabled"}[chaosEnabled()])
 
+	// Every timeout set, not only ReadHeaderTimeout: without Read/Write/Idle a
+	// slow client holds a connection and its goroutine for as long as it
+	// likes (SECURITY.md D7). WriteTimeout must exceed the 30 s the handlers
+	// allow for a `wait: true` start, or a waited request is cut off mid-reply.
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      45 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	log.Fatalln(srv.ListenAndServe())
 }

@@ -72,8 +72,9 @@ is out of scope by design; it is single-tenant by construction.
 | [P5](#p5) | **Medium** | `aws/` | `external_id` (confused-deputy protection) is optional | Open, documented |
 | [P9](#p9) | **Medium** | CI, `aws/` | Actions pinned by mutable tag (one on `@master`); `cloudshell.sh` deployed `main` with admin credentials | **Fixed** — commit SHAs, enforced in CI |
 | [P8](#p8) | **Medium** | Go | Reachable standard-library and `golang.org/x/net` vulnerabilities | **Fixed** 2026-10-16 (Go 1.26 builders, x/net v0.61.0) |
-| [D7](#d7) | Low | `demo/app`, `monitor/` | No `WriteTimeout`/`IdleTimeout` on HTTP servers | Open |
-| [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | Open |
+| [D7](#d7) | Low | `demo/app`, `demo/lab`, `monitor/` | Missing HTTP server timeouts; lab controller had none at all | **Fixed** |
+| [D8](#d8) | Low | `demo/app` | pprof binds `0.0.0.0` inside the container | **Fixed** — `127.0.0.1` |
+| [D13](#d13) | **Medium** | `demo/lab` | Lab controller: `/downstream` could pin every slot; no Host check against DNS rebinding | **Fixed** |
 | [D9](#d9) | Low | `demo/` | OTLP export is plaintext (`insecure: true`) | Open, by design |
 | [D10](#d10) | Low | `demo/` | Images pinned by tag, not by digest | Open, deliberate |
 | [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | Open |
@@ -624,19 +625,39 @@ in its own reviewed change.
 
 ### Low-severity findings
 
-<a id="d7"></a>**D7 — Missing HTTP server timeouts.** `demo/app/api.go:151`,
-`demo/app/profiling.go:45` and `monitor/cmd/monitor/main.go:91` set
-`ReadHeaderTimeout` but no `WriteTimeout` or `IdleTimeout`. Slow readers hold
-connections and goroutines indefinitely. `ReadHeaderTimeout` — the one that
-blocks Slowloris — is present, which is why this is Low. Add `WriteTimeout:
-30s`, `IdleTimeout: 120s`.
+<a id="d7"></a>**D7 — Missing HTTP server timeouts · fixed.** `demo/app/api.go` and
+`monitor/cmd/monitor/main.go` set only `ReadHeaderTimeout`; the lab controller
+used bare `http.ListenAndServe`, with no timeouts at all. All three now set
+read-header, read, write and idle timeouts. Where a handler legitimately runs
+long it lifts its own write deadline with `http.ResponseController` — the
+lab's `/api/stream` (SSE) and `/downstream` — rather than the server running
+without one. The monitor's `/metrics` also caps in-flight scrapes at 10 with a
+20 s handler timeout. The pprof listener deliberately has no `WriteTimeout`
+(`/debug/pprof/profile?seconds=N` refuses any N above it); it is bounded by
+being loopback-only (D8).
 
-<a id="d8"></a>**D8 — pprof binds `0.0.0.0` in-container.**
-`demo/app/api.go:36` and `worker.go:29` call
-`startPprofServer("0.0.0.0:" + env("PPROF_PORT", "6060"))`. Port 6060 is
-correctly **not** published, and the code comments say so — but any container on
-the `tobs` network can still reach it, and heap profiles can contain live
-payload data. Bind `127.0.0.1:6060`; `docker compose exec` still works.
+<a id="d8"></a>**D8 — pprof bound `0.0.0.0` in-container · fixed.**
+`demo/app/api.go` and `worker.go` called
+`startPprofServer("0.0.0.0:" + env("PPROF_PORT", "6060"))`. 6060 was never
+published, but any container on `tobs` — and on Kubernetes, any pod without a
+NetworkPolicy — could pull heap profiles (payloads, prompts, the API key on the
+K8s Worker) or pin a CPU with `/debug/pprof/profile`. It now binds
+`127.0.0.1` (override with `PPROF_ADDR`); `docker compose exec` and
+`kubectl port-forward` both still reach it.
+
+<a id="d13"></a>**D13 — Lab controller input and origin · Medium · fixed.**
+`demo/lab/controller.go`. Found by the 2026-12-13 audit (M2, M3).
+`GET /downstream?lane=go&ms=2147483647` held a downstream slot for 24 days,
+and the limiter's `sync.Cond` wait could not be abandoned, so callers who had
+gone away stayed queued. `ms` is now validated to 0–60000 (the same bound the
+lane config uses) and the limiter is channel-based, so a cancelled request
+leaves the queue immediately. Separately, the JSON-only rule on mutating routes
+blocks cross-site form posts but not **DNS rebinding**, where the attacker's
+page becomes same-origin with `127.0.0.1:8095`; the controller now answers only
+to `localhost`, `127.0.0.1`, `::1`, `lab-controller` and `LAB_ALLOWED_HOSTS`,
+and returns 421 otherwise. It also defaults to listening on `127.0.0.1`
+(`LISTEN_ADDR`); Compose sets `:8095` because the Workers reach it over the
+Compose network. Still unauthenticated: anyone on this host can drive it.
 
 <a id="d9"></a>**D9 — Plaintext OTLP.** `demo/otel/collector.yaml:90` sets
 `tls.insecure: true` for the Tempo exporter. Compose-network-internal, so

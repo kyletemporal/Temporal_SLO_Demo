@@ -78,7 +78,14 @@ func main() {
 	defer stop()
 
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg}))
+	// Bounded: an unauthenticated scrape endpoint should not let a flood of
+	// slow scrapes pile up goroutines. 10 in flight is far above any real
+	// Prometheus fleet's concurrency for one target; excess gets a 503.
+	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{
+		Registry:            reg,
+		MaxRequestsInFlight: 10,
+		Timeout:             20 * time.Second,
+	}))
 	// Liveness only. It deliberately does NOT report the health of Visibility
 	// polling: a monitor that removes itself from service when its dependency is
 	// struggling takes away the signals you need to diagnose that struggle. Poll
@@ -88,7 +95,17 @@ func main() {
 		fmt.Fprintln(w, "ok")
 	})
 
-	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	// Every timeout, not only ReadHeaderTimeout (SECURITY.md D7). WriteTimeout
+	// sits above promhttp's 20 s Timeout so the handler, not the server, is
+	// what cuts off a slow gather — and the scraper gets a 503, not a reset.
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		log.Info("serving metrics", "listen", *listen, "namespace", cfg.Deployment.Namespace,
 			"workflow_types", len(cfg.WorkflowTypes))

@@ -69,7 +69,10 @@ spec:
             - name: metrics
               containerPort: 9090
             # pprof. Deliberately NOT in a Service — it exposes goroutine stacks
-            # and heap contents. Reach it with `kubectl port-forward`.
+            # and heap contents. The Worker binds it to 127.0.0.1 (PPROF_ADDR),
+            # so other pods cannot reach it even without a NetworkPolicy;
+            # `kubectl port-forward` still works because it connects inside
+            # the pod's network namespace. Declared here for documentation only.
             - name: pprof
               containerPort: 6060
 

@@ -281,6 +281,10 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: lab
       HTTP_PORT: "8095"
+      # All interfaces INSIDE the container, because the lab Workers reach the
+      # controller over the Compose network. The code defaults to 127.0.0.1;
+      # host exposure is the loopback-only publish below.
+      LISTEN_ADDR: ":8095"
       # Pause a lane's load after this many minutes with no changes; 0 = never.
       # A forgotten 60/s lane once ran for two days and filled the disk.
       LAB_IDLE_PAUSE_MIN: ${LAB_IDLE_PAUSE_MIN:-30}
