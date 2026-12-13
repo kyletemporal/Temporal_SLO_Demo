@@ -31,6 +31,16 @@ jobs:
             build-mode: none
           - language: actions
             build-mode: none
+          # Java: the lab's Java Worker runs an HTTP server and an ObjectMapper
+          # (demo/lab/javaworker, ~1,200 lines) and was never analysed.
+          # build-mode none extracts without running Maven, so this job does
+          # not depend on the Maven build succeeding.
+          - language: java-kotlin
+            build-mode: none
+          # JavaScript: the k6 scripts and the lab UI's inline <script>
+          # (demo/lab/ui/index.html, which renders server data into the DOM).
+          - language: javascript-typescript
+            build-mode: none
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: github/codeql-action/init@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3.39.6
