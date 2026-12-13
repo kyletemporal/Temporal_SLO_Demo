@@ -65,7 +65,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D12](#d12) | **High** | `demo/app`, `demo/agent-python` | `/agent` let any caller choose provider, model, effort and an unbounded iteration count (denial of wallet) | **Fixed** — limits at the API, in `AgentWorkflow`, in `InvokeModel` and in the Python Activity |
 | [D6](#d6) | **Medium** | `demo/app` | `/orders` has no auth, no body limit, attacker-controlled Workflow ID, and can disable the execution timeout | **Partly fixed** — body limit, validation, chaos levers behind `CHAOS_ENABLED`; still unauthenticated |
 | [D11](#d11) | **Medium** | `demo/` | Nexus callbacks accept any host over cleartext (`Pattern: "*"`, `AllowInsecure: true`) | Open, by design |
-| [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | Open |
+| [P1](#p1) | **Medium** | `monitor/` | Temporal client supports neither TLS nor credentials; image has no CA bundle | **Partly fixed** — CA bundle added; TLS/credentials still open |
 | [P2](#p2) | **Medium** | repo | `.terraform.lock.hcl` is gitignored, discarding provider checksum pinning | Open |
 | [P3](#p3) | **Medium** | repo | `*.tfvars` is not gitignored at the root; and the ignore rule that did exist silently dropped two files a pattern depends on | **Fixed** |
 | [P4](#p4) | **Medium** | `terraform/` | Terraform state stores Temporal API key tokens in plaintext | Open, documented |
@@ -460,6 +460,12 @@ against a real cluster will reach for a plaintext tunnel or an
 mTLS options through `Deployment` config. Until then, treat the monitor as
 same-network-only and say so in its runbook.
 
+**CA bundle: fixed** (audit M10). `monitor/Dockerfile` now installs
+`ca-certificates` and builds with the same `-mod=readonly -trimpath` flags as
+`demo/app`. Verified: `/etc/ssl/certs/ca-certificates.crt` present in the
+image, process runs as uid 10001. The TLS and credential options are still
+open.
+
 ---
 
 ### <a id="p2"></a>P2 — Provider lock files are gitignored · **Medium**
@@ -694,7 +700,7 @@ Ordered by consequence, not effort.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
 - [ ] Source the Grafana and Postgres passwords from a secret manager (D5). The demo generates them into `.env`; a shared host needs real secret storage.
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).
-- [ ] Add TLS + credentials to the monitor, and `ca-certificates` to its image (P1).
+- [ ] Add TLS + credentials to the monitor (P1). `ca-certificates` is now in its image.
 - [ ] Commit `.terraform.lock.hcl`; keep `.terraform/` ignored (P2).
 - [ ] Encrypt and lock the Terraform state backend; restrict who can read it (P4).
 - [ ] Make `external_id` required on the export sink (P5).
