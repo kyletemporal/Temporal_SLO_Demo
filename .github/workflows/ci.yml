@@ -87,6 +87,53 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
 
+  images:
+    # Every Dockerfile: lint it, build it, scan what it produces. Before this,
+    # CI built none of them, so a broken Dockerfile (SECURITY.md P8's
+    # GOTOOLCHAIN break) was found on a laptop, and no image was ever scanned.
+    # Audit findings M16 and L14.
+    #
+    # Both tools run from images pinned by digest, not from third-party
+    # actions: a moved action tag is arbitrary code in CI (P9). Trivy reads a
+    # `docker save` tarball, so it never gets the Docker socket (audit I6).
+    name: Image (${{ matrix.image.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { name: app, context: demo/app }
+          - { name: lab, context: demo/lab }
+          - { name: monitor, context: monitor }
+          - { name: agent-python, context: demo/agent-python }
+          - { name: lab-pyworker, context: demo/lab/pyworker }
+          - { name: lab-javaworker, context: demo/lab/javaworker }
+    env:
+      HADOLINT: hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d
+      TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: hadolint (fails on warnings; ignores and reasons in .hadolint.yaml)
+        run: |
+          docker run --rm -i -v "$PWD/.hadolint.yaml:/cfg/hadolint.yaml:ro" "$HADOLINT" \
+            hadolint --config /cfg/hadolint.yaml --failure-threshold warning - \
+            < "${{ matrix.image.context }}/Dockerfile"
+      - name: build
+        # --pull: scan what a fresh build gets today, not a runner's cache.
+        run: docker build --pull -t "scan/${{ matrix.image.name }}" "${{ matrix.image.context }}"
+      - name: trivy — fail on fixable HIGH and CRITICAL
+        # --ignore-unfixed: a finding with no fixed version cannot be acted on
+        # here, and failing on it would turn every PR red until upstream ships.
+        # Anything fixable blocks. Accepted exceptions, if any, go in
+        # .trivyignore with a reason and an `exp:` date.
+        run: |
+          docker save "scan/${{ matrix.image.name }}" -o image.tar
+          ignore=""; [ -f .trivyignore ] && ignore="--ignorefile /w/.trivyignore"
+          docker run --rm -v "$PWD:/w" "$TRIVY" image --input /w/image.tar \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --no-progress $ignore
+
   generators:
     name: Dashboards match their generators
     runs-on: ubuntu-latest
