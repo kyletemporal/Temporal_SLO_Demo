@@ -48,7 +48,7 @@ def main() -> None:
 
     for t in ["temporal:7233", "localhost:7233", "127.0.0.1:7233", "[::1]:7233"]:
         check(is_local_target(t), f"{t} not local")
-    for t in ["ns.acct.tmprl.cloud:7233", "10.0.0.5:7233", "[2001:db8::1]:7233", ""]:
+    for t in ["temporal.example.com:7233", "10.0.0.5:7233", "[2001:db8::1]:7233", ""]:
         check(not is_local_target(t), f"{t} local")
 
     for f in fails:

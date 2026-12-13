@@ -42,7 +42,7 @@ func TestRenderValuesCannotInjectKeys(t *testing.T) {
 }
 
 func TestRenderCarriesTransportSettings(t *testing.T) {
-	dep := config.Deployment{Kind: config.Cloud, Namespace: "ns.acct", Address: "ns.acct.tmprl.cloud:7233",
+	dep := config.Deployment{Kind: config.Cloud, Namespace: "ns.acct", Address: "temporal.example.com:7233",
 		TLS: config.TLS{Enabled: true}, APIKeyEnv: "TEMPORAL_API_KEY"}
 	out := render([]row{rowFor("OrderWorkflow")}, nil, dep, time.Hour, 3, time.Unix(0, 0))
 	var c config.Config
