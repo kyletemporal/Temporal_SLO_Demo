@@ -80,7 +80,7 @@ is out of scope by design; it is single-tenant by construction.
 | [D9](#d9) | Low | `demo/` | OTLP export is plaintext (`insecure: true`) | Open, by design |
 | [D10](#d10) | Low | `demo/` | Images pinned by tag, not by digest | Open, deliberate |
 | [P6](#p6) | Low | `aws/` | No bucket policy denying non-TLS access; no access logging | **Partly fixed** — TLS-only, multipart cleanup; logging, Object Lock, required KMS open |
-| [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | Open |
+| [P7](#p7) | Low | `aws/k8s` | No `seccompProfile`, no NetworkPolicy, no writable `/tmp` | **Fixed** — NetworkPolicy enforced only with the VPC CNI policy agent |
 | [D14](#d14) | **Medium** | `demo/` | Unauthenticated write and control paths into Prometheus, Loki and the collector | **Partly fixed** — lifecycle API off; remote-write and Loki push kept, loopback-only |
 | [D15](#d15) | **Medium** | `demo/` | Logs reached Loki unredacted; span redaction was a three-key denylist; Tempo took OTLP directly | **Fixed** — log redaction in Alloy, pattern redaction in the collector, Tempo gRPC only |
 | [P12](#p12) | **Medium** | all clients | Temporal and OTLP clients had no TLS or API-key option; the monitor's `cloud` kind could not authenticate | **Fixed** for the agent, lab and monitor clients; `nsctl.sh` and the Go demo app remain plaintext-only |
@@ -91,6 +91,7 @@ is out of scope by design; it is single-tenant by construction.
 | [P14](#p14) | **Medium** | `demo/agent-python`, `demo/lab/pyworker` | Python images resolved ~50 transitive packages fresh at every build, without hashes | **Fixed** — hash-pinned lock files, `--require-hashes --no-deps`, drift check in CI; Maven enforcer not added |
 | [P15](#p15) | **Medium** | `terraform/modules/self-serve-observability` | Tenant strings spliced into PromQL, LogQL and dashboard JSON; a team could target another team's namespace | **Fixed** — strict validation, `jsonencode()`, platform-owned `allowed_namespaces` |
 | [P16](#p16) | Low | `terraform/` | Rotation expiries unvalidated; team tfvars could grant account Admin; `http://` codec server accepted | **Fixed** |
+| [P17](#p17) | **Medium** | `aws/eks-selfhosted` | Frontend open to every pod, no NetworkPolicy, no PSA; /16 API allowlist; DB password in argv; root smoke-test Job; state bucket trusted if it existed | **Partly fixed** — opt-in NetworkPolicies, PSA baseline, /24 floor, hardened Jobs, bucket owner checks; no mTLS or authorizer |
 
 No Critical findings. No secrets are committed to this repository — every
 credential-shaped string is either a documented demo default or a variable.
@@ -890,13 +891,21 @@ uploads are otherwise invisible and billed forever. **Still open by
 decision:** a required KMS key, Object Lock (immutability of the audit
 record) and server-access logging. Each needs a cost or retention decision.
 
-<a id="p7"></a>**P7 — Kubernetes hardening gaps.** `aws/k8s/worker/worker-deployment.yaml`
+<a id="p7"></a>**P7 — Kubernetes hardening gaps · fixed.** `aws/k8s/worker/worker-deployment.yaml`
 sets `runAsNonRoot`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem`
 and `drop: ["ALL"]` — good. Missing: `seccompProfile: {type: RuntimeDefault}`,
 any NetworkPolicy restricting egress to Temporal and the collector, and a
 writable `emptyDir` at `/tmp` (with `readOnlyRootFilesystem: true`, a Go process
 that needs scratch space will fail at runtime, and the tempting "fix" is to
 remove the read-only flag).
+
+**Fixed (2026-12-13 audit, L25).** The Worker manifest now sets the
+`RuntimeDefault` seccomp profile, mounts no Kubernetes API token, and gives the
+read-only root filesystem a writable `/tmp` emptyDir. `networkpolicy.yaml`
+admits only Prometheus on the metrics port. Egress is limited to DNS,
+Temporal, the AWS APIs and the telemetry backends. Like every NetworkPolicy
+on EKS, it is enforced only when VPC CNI's policy agent is on. The API key is
+still an environment variable (see P12).
 
 <a id="d16"></a>**D16 — Raw error text to anonymous callers · fixed.** With
 `wait:true`, `/orders` and `/agent` returned `err.Error()` from `run.Get`: the
@@ -1031,6 +1040,44 @@ old escaping fails it.
   decoded payloads (and optionally session credentials) to it. A namespace
   with no authentication method is refused. API keys plus mTLS together need
   `allow_dual_auth = true`.
+
+<a id="p17"></a>**P17 — Self-hosted EKS hardening · partly fixed.** Audit M18 (partly),
+L21, L22, L24, L32, L34. None of this has run on a real cluster; every check
+below is offline.
+
+- **NetworkPolicies, opt-in** (M18): set `NETWORK_POLICIES=1` and
+  `enable_network_policy = true` in Terraform. Then only pods in namespaces
+  labelled `temporal-selfhosted/client=true` reach the frontend, and
+  Prometheus reaches only the metrics ports. Both default off: VPC CNI
+  enforces nothing without its policy agent, and a policy applied without it
+  looks like protection and is not. **Still open:** frontend mTLS and an
+  authorizer. Any pod in a labelled namespace has full access.
+- **Pod Security** (L24): `temporal` enforces `baseline` and warns and audits
+  at `restricted`. `monitoring` is warn and audit only, because
+  node-exporter needs host access.
+- **DB bootstrap Job** (L22): the app password is read with `\getenv`, not
+  passed on psql's command line where `/proc/<pid>/cmdline` showed it. The
+  Job refuses to run if the password is unset. It runs with no SA token, no
+  escalation, no capabilities, RuntimeDefault seccomp and a read-only root.
+  Tested against a throwaway Postgres: idempotent, refuses an unset or short
+  password, and never stores the variable name as the password.
+- **Smoke-test Job** (L21): the same pod hardening, installing into an
+  emptyDir as a non-root user. It still installs the SDK from PyPI at run
+  time; baking a hash-pinned image is the full fix. The pin moved to
+  temporalio 1.38.0 (P11).
+- **EKS API allowlist** (L34): nothing wider than a /24. Control-plane log
+  types and KMS envelope encryption of Secrets are now explicit, not
+  inherited from module defaults. **Breaking:** a wider `EXTRA_ADMIN_CIDRS`
+  is refused.
+- **CloudShell state bucket** (L32): every call passes
+  `--expected-bucket-owner`. Public-access block and versioning are
+  re-applied on every run. A TLS-only policy is added unless the bucket
+  already has a policy, in which case the script warns rather than
+  overwrite it.
+
+Checks: kubeconform v0.8.0 `-strict` (11/11 manifests, including the rendered
+Jobs), `terraform test` (EKS 7/7, with a /16 negative case), and shellcheck
+0.11.0. The cloudshell.sh bucket logic was exercised with a stubbed `aws`.
 
 ---
 

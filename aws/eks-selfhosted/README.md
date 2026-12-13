@@ -267,7 +267,10 @@ billable EBS volume. `FORCE_DESTROY=1` overrides that check.
   (`tests/plan.tftest.hcl`) plans the whole module graph against a mocked AWS
   provider. It asserts: PostgreSQL 16, managed master password, private and
   encrypted RDS, `force_ssl`, and deletion protection on. It also confirms
-  `admin_cidrs` rejects `0.0.0.0/0` and an empty list.
+  `admin_cidrs` rejects `0.0.0.0/0`, anything wider than `/24` (a `/16`
+  is refused, a `/24` accepted) and an empty list. Control-plane logging
+  (`api`, `audit`, `authenticator`) and KMS envelope encryption of Secrets are
+  set explicitly rather than inherited from the eks module's defaults.
 - **Helm layer, end to end, on a local kind cluster:** `deploy.sh` ran
   unmodified in env mode against Postgres 16, which was configured like RDS:
   - TLS-only `pg_hba` (plaintext rejected — checked)

@@ -18,6 +18,9 @@
 #                        (created here), the cluster default in env mode.
 #   VALUES_OVERRIDE      extra Helm values file layered over values-temporal.yaml
 #   SKIP_MONITORING=1    install Temporal only
+#   NETWORK_POLICIES=1   apply ../helm/networkpolicies.yaml (default-deny ingress
+#                        for `temporal`). Enforced only if terraform ran with
+#                        enable_network_policy = true; see that file's header.
 #   env mode:            DB_HOST DB_PORT DB_CA_FILE DB_MASTER_USER DB_MASTER_PASSWORD
 set -euo pipefail
 
@@ -96,6 +99,22 @@ say "namespaces"
 for n in "$NS" "$MON_NS"; do
   kubectl create namespace "$n" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 done
+# Pod Security Admission. Nothing blocked a privileged or host-mounting pod in
+# these namespaces; only the Worker manifest was hardened.
+#  - temporal: ENFORCE baseline. The chart (0.67.0, these values) renders no
+#    hostNetwork/hostPID/hostPath/privileged/added capability — checked with
+#    `helm template` — and neither do the bootstrap and smoke-test Jobs.
+#    warn/audit at restricted shows what is left to tighten.
+#  - monitoring: NOT enforced. kube-prometheus-stack's node-exporter needs
+#    hostNetwork, hostPID and hostPath, which baseline forbids; enforcing would
+#    stop the DaemonSet from scheduling. warn/audit only.
+kubectl label --overwrite namespace "$NS" \
+  pod-security.kubernetes.io/enforce=baseline \
+  pod-security.kubernetes.io/warn=restricted \
+  pod-security.kubernetes.io/audit=restricted >/dev/null
+kubectl label --overwrite namespace "$MON_NS" \
+  pod-security.kubernetes.io/warn=baseline \
+  pod-security.kubernetes.io/audit=baseline >/dev/null
 
 if [ "$MODE" = terraform ]; then
   say "gp3 StorageClass (EKS ships only gp2, and as the default)"
@@ -207,11 +226,24 @@ spec:
   template:
     spec:
       restartPolicy: OnFailure
-      securityContext: { runAsNonRoot: true, runAsUser: 70 }
+      # This pod holds the RDS master credential. It needs no Kubernetes API
+      # access, no privilege and no writable filesystem.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: psql
           image: postgres:16-alpine
-          command: ["sh", "-c", 'exec psql -v app_password="\$APP_PASSWORD" -f /sql/db-bootstrap.sql']
+          # The app password reaches psql as APP_PASSWORD via \getenv in the
+          # SQL, never in argv: \`psql -v app_password=...\` put it in
+          # /proc/<pid>/cmdline for anything in the pod to read.
+          command: ["psql", "-f", "/sql/db-bootstrap.sql"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           env:
             - { name: PGHOST, value: "$DB_HOST" }
             - { name: PGPORT, value: "$DB_PORT" }
@@ -314,6 +346,12 @@ done
 
 if [ "${SKIP_MONITORING:-0}" != 1 ]; then
   kubectl apply -f "$ROOT/helm/servicemonitor.yaml" >/dev/null
+fi
+
+if [ "${NETWORK_POLICIES:-0}" = 1 ]; then
+  say "NetworkPolicies (default-deny ingress for $NS)"
+  kubectl apply -f "$ROOT/helm/networkpolicies.yaml" >/dev/null
+  echo "label each Worker namespace: kubectl label namespace <ns> temporal-selfhosted/client=true"
 fi
 
 say "namespace 'default'"

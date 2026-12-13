@@ -53,12 +53,14 @@ variable "admin_cidrs" {
 
   # Checks the PREFIX LENGTH, not the literal string. Rejecting only
   # "0.0.0.0/0" let ["0.0.0.0/1", "128.0.0.0/1"] through — the whole internet
-  # in two entries. /16 is generous for an office or VPN egress range.
+  # in two entries. /24 (256 addresses) still covers an office or VPN egress
+  # range; /16 (65,536) admitted most of a cloud provider's region or an ISP's
+  # customer pool. The README and cloudshell.sh both use a single /32.
   validation {
     condition = length(var.admin_cidrs) > 0 && alltrue([
-      for c in var.admin_cidrs : can(cidrnetmask(c)) && tonumber(split("/", c)[1]) >= 16
+      for c in var.admin_cidrs : can(cidrnetmask(c)) && tonumber(split("/", c)[1]) >= 24
     ])
-    error_message = "Set at least one CIDR, each /16 or narrower (e.g. 203.0.113.10/32). Wider ranges would open the cluster API to a large part of the internet."
+    error_message = "Set at least one CIDR, each /24 or narrower (e.g. 203.0.113.10/32). Wider ranges would open the cluster API to a large part of the internet."
   }
 }
 
@@ -148,4 +150,15 @@ variable "db_backup_retention_days" {
   description = "Automated backup retention."
   type        = number
   default     = 7
+}
+
+variable "enable_network_policy" {
+  description = <<-EOT
+    Turn on VPC CNI's network-policy agent so Kubernetes NetworkPolicies are
+    enforced. Default false: without it EKS accepts NetworkPolicy objects and
+    enforces none of them. Set true together with NETWORK_POLICIES=1 for
+    deploy.sh, which applies ../helm/networkpolicies.yaml.
+  EOT
+  type        = bool
+  default     = false
 }
