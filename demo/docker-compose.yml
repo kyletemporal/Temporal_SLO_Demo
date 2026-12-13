@@ -10,6 +10,20 @@
 # auto-setup at first boot and is version-specific; pointing a new server at an
 # old schema fails in confusing ways. Always use --clean when switching.
 #
+# EVERY PUBLISHED PORT IS BOUND TO 127.0.0.1. A bare "7233:7233" binds all
+# interfaces, and this stack authenticates nobody: 7233 is the whole Temporal
+# control plane (start, terminate, read every payload) over plaintext, and it
+# was reachable from any machine on the same wifi. Measured before the change:
+# fifteen publishes on 0.0.0.0. Every consumer is either on the Compose network
+# or on this host, so loopback costs the demo nothing.
+#
+# To show Grafana or the Temporal UI to a room, opt in to the LAN override,
+# which publishes those two and nothing else (and turns Grafana login on):
+#
+#   make up-lan     # docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
+#
+# Do not add a bare "host:container" port here. SECURITY.md D2.
+#
 name: temporal-obs-demo
 
 services:
@@ -60,12 +74,12 @@ services:
       # for what 1.27.4 already does by default and what it does not.
       - ./temporal/dynamicconfig/development.yaml:/etc/temporal/config/dynamicconfig/docker.yaml:ro
     ports:
-      - "7233:7233"   # gRPC — Frontend Service (also the health check port)
+      - "127.0.0.1:7233:7233"   # gRPC — Frontend Service (also the health check port)
       # HTTP API. Already enabled by auto-setup (httpPort 7243, no env var
       # needed); publishing it is what makes Nexus callbacks and the HTTP API
       # reachable from outside the Compose network.
-      - "7243:7243"   # HTTP — Nexus callbacks and the frontend HTTP API
-      - "8000:8000"   # Prometheus metrics
+      - "127.0.0.1:7243:7243"   # HTTP — Nexus callbacks and the frontend HTTP API
+      - "127.0.0.1:8000:8000"   # Prometheus metrics
     healthcheck:
       # NOT 127.0.0.1. auto-setup binds the Frontend to the container's own
       # eth0 address (BIND_ON_IP defaults to that, not to 0.0.0.0), so nothing
@@ -89,8 +103,15 @@ services:
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_CORS_ORIGINS: http://localhost:3000
+      # Read-only UI: no terminate, cancel, signal, reset or start from the
+      # browser. The UI authenticates nobody, so with write actions on, anyone
+      # who can load the page can terminate every Workflow. Every chaos
+      # scenario drives Temporal through the API or `make`, never the UI, so
+      # nothing in the demo needs these. Variable name verified against the
+      # 2.53.3 image's config/docker.yaml (disableWriteActions).
+      TEMPORAL_DISABLE_WRITE_ACTIONS: "true"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -114,7 +135,7 @@ services:
       METRICS_PORT: "8077"
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     networks: [tobs]
 
   worker:
@@ -338,7 +359,7 @@ services:
       - ./prometheus:/etc/prometheus:ro
       - prom-data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     networks: [tobs]
 
   grafana:
@@ -376,7 +397,7 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -414,7 +435,7 @@ services:
       - ./loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
       - loki-data:/loki
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:3100/ready | grep -q ready"]
       interval: 10s
@@ -444,7 +465,7 @@ services:
       loki:
         condition: service_healthy
     ports:
-      - "12345:12345"
+      - "127.0.0.1:12345:12345"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -468,7 +489,7 @@ services:
     volumes:
       - ../monitor/slo-config.demo.yaml:/etc/monitor/slo-config.yaml:ro
     ports:
-      - "9111:9111"
+      - "127.0.0.1:9111:9111"
     networks: [tobs]
 
   # ---------------------------------------------------------------------------
@@ -491,13 +512,13 @@ services:
       - ./otel/collector.yaml:/etc/otel/collector.yaml:ro
     depends_on: [tempo]
     ports:
-      - "4317:4317"
-      - "4318:4318"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
       # Prometheus scrape endpoint for the gen_ai_* agent metrics. Published so
       # `curl localhost:8889/metrics | grep gen_ai` works from the host — which
       # is the fastest way to tell "the agent is not emitting" from "Prometheus
       # is not scraping", and validate.sh uses exactly that.
-      - "8889:8889"
+      - "127.0.0.1:8889:8889"
     networks: [tobs]
 
   tempo:
@@ -508,7 +529,7 @@ services:
       - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
-      - "3200:3200"
+      - "127.0.0.1:3200:3200"
     networks: [tobs]
 
   pyroscope:
@@ -517,7 +538,7 @@ services:
     volumes:
       - pyroscope-data:/data
     ports:
-      - "4040:4040"
+      - "127.0.0.1:4040:4040"
     networks: [tobs]
 
 # Error budgets are cumulative over a 28-day window, so they only mean something

@@ -1,0 +1,38 @@
+# OPT-IN: share the two read-only surfaces with other machines on your network.
+#
+#   make up-lan
+#   # = docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d --build
+#
+# docker-compose.yml binds every port to 127.0.0.1. This override re-publishes
+# Grafana and the Temporal UI on all interfaces, and NOTHING ELSE. Temporal gRPC
+# (7233), the order/agent API (8081), Prometheus, Loki, OTLP and the Alloy UI
+# stay on loopback, because each of them is an unauthenticated write or control
+# path (SECURITY.md D2).
+#
+# `!override` REPLACES the base file's port list. Without it Compose appends,
+# and the host ends up asked to bind 127.0.0.1:3000 and 0.0.0.0:3000 together.
+# Needs Docker Compose 2.24 or later.
+#
+# Go back to loopback with a plain `make up`. Stop the stack (`make down`) when
+# the room has gone; this override is for a meeting, not a deployment.
+
+services:
+  grafana:
+    ports: !override
+      - "3000:3000"
+    environment:
+      # Anonymous viewers would let anyone on the network run arbitrary PromQL,
+      # LogQL and TraceQL against every datasource (SECURITY.md D4). Shared
+      # means logged in: GRAFANA_ADMIN_PASSWORD is in demo/.env.
+      #
+      # Expect `make validate` §9 to report the trace links as unreachable for
+      # ANONYMOUS users in this mode. That is the intended result, not a
+      # regression.
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+
+  temporal-ui:
+    # Write actions stay disabled (TEMPORAL_DISABLE_WRITE_ACTIONS in the base
+    # file): visitors can read Workflows but cannot terminate or signal them.
+    # They CAN read payloads, so do not share a stack holding real data.
+    ports: !override
+      - "8080:8080"

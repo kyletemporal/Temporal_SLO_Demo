@@ -41,8 +41,18 @@ this stack.
 |---|---|---|
 | Grafana | http://localhost:3000 | anonymous viewer; `admin` / `admin` to edit |
 | Prometheus | http://localhost:9090 | — |
-| Temporal UI | http://localhost:8080 | — |
+| Temporal UI | http://localhost:8080 | — (read-only: write actions disabled) |
 | Demo API | http://localhost:8081 | — |
+
+Every port is published on **127.0.0.1 only**, so none of these is reachable
+from another machine. To show Grafana and the Temporal UI to a room, run
+`make up-lan` instead of `make up`: it shares those two (Grafana then requires
+a login) and keeps the rest on loopback. See
+[`docker-compose.lan.yml`](docker-compose.lan.yml) and `SECURITY.md` D2.
+
+The Temporal UI cannot terminate, signal, reset or start Workflows. Use the
+`make` targets or the `temporal` CLI for that; nothing in the runbook needs the
+UI to write.
 
 Then work through `docs/CHAOS-RUNBOOK.md`.
 

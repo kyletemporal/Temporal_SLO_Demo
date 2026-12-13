@@ -19,8 +19,9 @@ finding below comes from confusing them:
 | `production/`, `cloud/`, `app-team/`, `monitor/`, `terraform/`, `aws/` | Rules, dashboards, modules and a service intended to run against real clusters. | Real environments, real data. |
 
 **The load-bearing assumption is that nobody copies `demo/` into an
-environment.** It authenticates nobody, encrypts nothing, and publishes
-fourteen ports. That is a reasonable set of choices for a lab that lives for
+environment.** It authenticates nobody and encrypts nothing. Its fifteen
+published ports are bound to `127.0.0.1` (D2), which is what makes the rest
+tolerable on a laptop. That is a reasonable set of choices for a lab that lives for
 the length of a demo, and an unreasonable one for anything else.
 
 Where a finding below says *demo-only*, it means the risk is acceptable **for a
@@ -57,7 +58,7 @@ is out of scope by design; it is single-tenant by construction.
 | # | Severity | Area | Finding | Fixed? |
 |---|---|---|---|---|
 | [D1](#d1) | **High** | `demo/` | Docker socket mounted into the Alloy container — `:ro` does not make the Docker API read-only | Open, by design |
-| [D2](#d2) | **High** | `demo/` | 14 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | Open, by design |
+| [D2](#d2) | **High** | `demo/` | 15 ports published on all interfaces; Temporal Frontend gRPC and the order API are unauthenticated | **Fixed** — loopback by default; `make up-lan` shares only Grafana (login) and the read-only Temporal UI |
 | [D3](#d3) | **Medium** | repo | `.env` is not in `.gitignore`, while `.env.example` invites creating one | **Fixed** |
 | [D4](#d4) | **Medium** | `demo/` | Anonymous Grafana can run arbitrary queries against every datasource | Open, by design |
 | [D5](#d5) | **Medium** | `demo/` | Default credentials (`admin`/`admin`, Postgres `temporal`) | Open, by design |
@@ -117,12 +118,48 @@ If you want the lab itself hardened, put a socket proxy
 
 ---
 
-### <a id="d2"></a>D2 — Everything is published, most of it unauthenticated · **High** · demo-only
+### <a id="d2"></a>D2 — Everything was published, most of it unauthenticated · **High** · **fixed**
 
-Fourteen ports are bound to all interfaces (Docker's default for `"host:container"`):
+Fifteen ports were bound to all interfaces (Docker's default for `"host:container"`).
+The audit of 2026-12-13 counted fifteen; this document said fourteen and its
+table left out 8889:
 
 | Port | Service | Auth |
 |---|---|---|
+| **7233** | **Temporal Frontend gRPC** | **none** |
+| **7243** | **Temporal Frontend HTTP** (Nexus callbacks) | **none** |
+| **8081** | **Order and agent API** | **none** |
+| 8080 | Temporal Web UI | none |
+| 3000 | Grafana | anonymous viewer |
+| 9090 / 3100 / 3200 / 4040 | Prometheus / Loki / Tempo / Pyroscope | none |
+| 4317 / 4318 / 8889 | OTLP ingest / collector metrics | none |
+| 12345 | Alloy UI | none |
+| 8000 / 9111 | Temporal + monitor metrics | none |
+
+Port 7233 is the serious one: the Frontend gRPC API is the full Temporal control
+plane. Anyone who can route to it can start, signal, terminate and read the
+history of every Workflow — that is, read your business payloads. Port 8081 lets
+them create Workflows without even that much.
+
+**Fixed.** `demo/docker-compose.yml` publishes every port as
+`"127.0.0.1:<port>:<port>"`. Every consumer is either on the Compose network or
+on the host, so this costs the demo nothing. The lab controller (8095) was
+already loopback-only.
+
+Sharing is an explicit opt-in: `make up-lan` adds `demo/docker-compose.lan.yml`,
+which re-publishes **only** Grafana (3000, with anonymous access turned off) and
+the Temporal UI (8080) on all interfaces. Everything that can write — 7233,
+7243, 8081, Prometheus, Loki, OTLP — stays on loopback in both modes.
+
+The Temporal UI also runs with `TEMPORAL_DISABLE_WRITE_ACTIONS=true`, so a
+visitor who reaches it can read Workflows but cannot terminate, signal, reset or
+start them. It can still read payloads: do not share a stack holding real data.
+
+**Not fixed by this:** the services are still unauthenticated *inside* the
+Compose network, so any container on `tobs` can reach 7233 and 8081. Treat a
+compromised container as a compromised stack.
+
+---|---|---|
 | **7233** | **Temporal Frontend gRPC** | **none** |
 | **7243** | **Temporal Frontend HTTP** (Nexus callbacks) | **none** |
 | **8081** | **Order API** | **none** |
@@ -511,7 +548,7 @@ Ordered by consequence, not effort.
 
 - [ ] **Do not deploy `demo/`.** Take the rules, dashboards and `monitor/`; leave the Compose file.
 - [ ] Remove the Docker socket mount; use an Alloy DaemonSet reading pod logs (D1).
-- [ ] Bind every published port to `127.0.0.1`, or run the stack on an isolated network (D2).
+- [x] Bind every published port to `127.0.0.1` (D2). Done in `demo/`; do the same in anything you adapt from it.
 - [ ] Turn off `GF_AUTH_ANONYMOUS_ENABLED`; put Grafana behind your IdP (D4).
 - [ ] Replace `admin`/`admin` and the Postgres password from a secret manager (D5).
 - [ ] Enable TLS and authentication on the Temporal Frontend. Nothing here does it for you (D2).

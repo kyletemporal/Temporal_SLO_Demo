@@ -25,6 +25,16 @@ up: ## Build and start the full stack
 	@echo "  Demo API     http://localhost:8081"
 	@echo ""
 	@echo "  Next: make verify"
+	@echo "  Every port is on 127.0.0.1. To show Grafana to a room: make up-lan"
+
+.PHONY: up-lan
+up-lan: ## Start the stack with Grafana + Temporal UI (read-only) shared on the LAN
+	@# Only those two leave loopback; see docker-compose.lan.yml for why the
+	@# rest must not. Grafana login is required in this mode.
+	docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d --build
+	@echo ""
+	@echo "  SHARED on all interfaces: Grafana :3000 (login required), Temporal UI :8080 (read-only)"
+	@echo "  Everything else stays on 127.0.0.1. Go back with: make up"
 
 .PHONY: down
 down: ## Stop the stack, KEEPING metrics and logs
